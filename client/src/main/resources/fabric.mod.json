@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "id": "pvpduelos",
+  "version": "${version}",
+  "name": "PvP Duelos",
+  "environment": "client",
+  "entrypoints": {"client": ["net.pvpduelos.client.DuelsClient"]},
+  "mixins": ["pvpduelos.mixins.json"],
+  "depends": {
+    "fabricloader": ">=0.18.4",
+    "fabric-api": "*",
+    "player_animation_library": ">=1.1.11",
+    "minecraft": "1.21.11",
+    "java": ">=21"
+  }
+}

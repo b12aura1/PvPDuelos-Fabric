@@ -1,0 +1,34 @@
+package net.pvpduelos.client.menu;
+
+import net.minecraft.client.gui.GuiGraphics;
+import net.pvpduelos.client.ui.UiKit;
+
+final class DiscardArenaScreen extends DuelPanel {
+    private final Mode modeAtOpen;
+
+    DiscardArenaScreen(ArenaEditor editor) {
+        super("¿Descartar el borrador?", "Arena · " + editor.mode.name(), editor);
+        modeAtOpen = Session.editingMode;
+    }
+
+    @Override
+    protected void init() {
+        layout(352, 128);
+        int half = (panelWidth - 30) / 2;
+        action("Seguir editando", this::onClose, left + 12, top + 98, half);
+        action("Descartar y salir", () -> {
+            if (Session.editingMode == modeAtOpen) sendCommand("modmenu cancelar");
+            else minecraft.setScreen(null);
+        }, left + 18 + half, top + 98, half);
+    }
+
+    @Override
+    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+        int center = left + panelWidth / 2;
+        UiKit.well(graphics, left + 12, top + 43, left + panelWidth - 12, top + 88, 6);
+        UiKit.fittedText(graphics, font, "Se descartan las apariciones y los límites sin publicar.",
+                center, top + 52, panelWidth - 38, UiKit.TEXT_DARK, true);
+        UiKit.fittedText(graphics, font, "Los bloques que editaste quedan en el mundo.",
+                center, top + 70, panelWidth - 38, 0xFFFFC396, true);
+    }
+}

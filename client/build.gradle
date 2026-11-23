@@ -1,0 +1,26 @@
+plugins {
+    id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
+}
+base.archivesName = 'pvp-duelos-fabric'
+version = '0.58.2'
+repositories {
+    mavenCentral()
+    maven {
+        url = uri('https://repo.redlance.org/public')
+        content {
+            includeGroup 'com.zigythebird.playeranim'
+            includeGroup 'com.zigythebird'
+        }
+    }
+}
+dependencies {
+    minecraft "com.mojang:minecraft:${minecraft_version}"
+    mappings loom.officialMojangMappings()
+    modImplementation "net.fabricmc:fabric-loader:${loader_version}"
+    modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+    modImplementation 'com.zigythebird.playeranim:PlayerAnimationLibFabric:1.1.11+mc.1.21.11'
+}
+processResources {
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') { expand version: project.version }
+}

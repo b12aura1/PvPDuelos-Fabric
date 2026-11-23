@@ -1,0 +1,17 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "pvpduelos:font/score.png",
+      "height": 9,
+      "ascent": 8,
+      "chars": [
+        "0123456789+-.:"
+      ]
+    },
+    {
+      "type": "reference",
+      "id": "pvpduelos:arena"
+    }
+  ]
+}

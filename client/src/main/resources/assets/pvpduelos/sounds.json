@@ -1,0 +1,15 @@
+{
+  "ui.clash": { "sounds": ["pvpduelos:ui/clash"] },
+  "ui.notify": { "sounds": ["pvpduelos:ui/notify"] },
+  "ui.hover": { "sounds": ["pvpduelos:ui/hover"] },
+  "ui.click": { "sounds": ["pvpduelos:ui/click"] },
+  "ui.confirm": { "sounds": ["pvpduelos:ui/confirm"] },
+  "ui.open": { "sounds": ["pvpduelos:ui/open"] },
+  "ui.forward": { "sounds": ["pvpduelos:ui/forward"] },
+  "ui.back": { "sounds": ["pvpduelos:ui/back"] },
+  "ui.tick": { "sounds": ["pvpduelos:ui/tick"] },
+  "ui.victory": { "sounds": ["pvpduelos:ui/victory"] },
+  "ui.defeat": { "sounds": ["pvpduelos:ui/defeat"] },
+  "ui.rank_up": { "sounds": ["pvpduelos:ui/rank_up"] },
+  "ui.rank_down": { "sounds": ["pvpduelos:ui/rank_down"] }
+}
