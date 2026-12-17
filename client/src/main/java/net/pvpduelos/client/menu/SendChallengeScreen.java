@@ -1,6 +1,6 @@
 package net.pvpduelos.client.menu;
 
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
 import net.minecraft.client.gui.screens.Screen;
@@ -18,6 +18,7 @@ final class SendChallengeScreen extends DuelPanel {
     private Mode selected = Mode.ALL[0];
     private String feedback = "";
     private long waitingSince;
+    private Card chosenCard;
 
     SendChallengeScreen(Screen parent) {
         this(parent, false);
@@ -42,15 +43,26 @@ final class SendChallengeScreen extends DuelPanel {
         recipient.setValue(savedName);
         addRenderableWidget(recipient);
         int column = (inner - 12) / 3;
+        chosenCard = null;
         for (int i = 0; i < Mode.ALL.length; i++) {
             Mode mode = Mode.ALL[i];
-            addRenderableWidget(new Card(mode.name(), null, mode.icon(), mode.accent(), () -> {
-                selected = mode;
-                feedback = "";
-            }, left + 12 + (i % 3) * (column + 6), top + 68 + (i / 3) * 25, column, 22).emblem(mode.command()));
+            var card = new Card(mode.name(), null, mode.icon(), mode.accent(), () -> selectMode(mode),
+                    left + 12 + (i % 3) * (column + 6), top + 68 + (i / 3) * 25, column, 22).emblem(mode.command());
+            modeCards[i] = addRenderableWidget(card);
+            if (mode == selected) chosenCard = card;
         }
         action("Atrás", this::onClose, left + 12, top + 140, half);
         sendButton = action("Retar", this::submit, left + 18 + half, top + 140, half);
+    }
+
+    private final Card[] modeCards = new Card[Mode.ALL.length];
+
+    private void selectMode(Mode mode) {
+        selected = mode;
+        feedback = "";
+        for (int i = 0; i < Mode.ALL.length; i++) {
+            if (Mode.ALL[i] == mode) chosenCard = modeCards[i];
+        }
     }
 
     private void submit() {
@@ -73,25 +85,32 @@ final class SendChallengeScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         if (waitingSince != 0 && System.nanoTime() - waitingSince >= 5_000_000_000L) {
             complete("Sin respuesta. Revisa el chat o vuelve a intentarlo.");
         }
         sendButton.active = waitingSince == 0;
         String status = feedback.isEmpty() ? "Modo seleccionado: " + selected.name() : feedback;
         int inner = panelWidth - 24 - stageWidth;
-        graphics.drawCenteredString(font, UiKit.text(font.plainSubstrByWidth(status, inner)),
-                left + 12 + inner / 2, top + 119, UiKit.TEXT_MUTED);
+        int center = left + 12 + inner / 2;
+        int tone = waitingSince != 0 ? UiKit.ACCENT_LIGHT : selected.accent();
+        UiKit.fittedText(graphics, font, status, center, top + 121, inner, tone, true);
+        if (chosenCard != null) {
+            int x = chosenCard.visualLeft() + 5;
+            UiKit.fadeLine(graphics, x, x + chosenCard.getWidth() - 10, chosenCard.visualBottom() - 2,
+                    selected.accent(), .24f, .24f);
+        }
         if (stageWidth > 0) renderRival(graphics, mouseX, mouseY);
     }
 
     private int stageWidth;
     private Portrait rival;
+    private final SkinStage rivalStage = new SkinStage();
     private String rivalName = "";
     private Mode equipped;
 
     /** Escenario con la skin del rival escrito (si está conectado), sujetando el arma del modo elegido. */
-    private void renderRival(GuiGraphics g, int mouseX, int mouseY) {
+    private void renderRival(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         int x1 = left + panelWidth - 12 - stageWidth + 6;
         int x2 = left + panelWidth - 12;
         int y1 = top + 43;
@@ -119,8 +138,11 @@ final class SendChallengeScreen extends DuelPanel {
                 rival.equip(EquipmentSlot.MAINHAND, new ItemStack(selected.icon()));
                 equipped = selected;
             }
-            SkinStage.renderLookingAt(g, x1 + 4, areaTop, x2 - 4, areaBottom, size, .0625f, rival,
-                    (float) Math.sin(time * .7) * 10f * motion, mouseX, mouseY, SkinStage.Stance.IDLE, time);
+            boolean overSkin = mouseX >= x1 && mouseX < x2 && mouseY >= areaTop && mouseY < areaBottom;
+            var act = rivalStage.react(rival, SkinStage.Stance.GUARD, SkinStage.Stance.NOD, overSkin, motion);
+            rivalStage.renderPreview(g, x1 + 4, areaTop, x2 - 4, areaBottom, size, .0625f, rival,
+                    (float) Math.sin(time * .7) * 10f * motion, mouseX, mouseY,
+                    act == null ? SkinStage.stanceFor(selected.command()) : rivalStage.act, time, act);
         } else {
             UiKit.glow(g, mid, feet - size, size * 1.2f, UiKit.alpha(accent, .12f));
             UiKit.fittedText(g, font, "?", mid, Math.round(feet - size) - 4, 20, UiKit.alpha(UiKit.TEXT_MUTED, .8f), true);

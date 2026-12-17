@@ -12,10 +12,7 @@ import net.pvpduelos.client.ClientSettings;
  * interfaz, así que respetan el volumen general.
  */
 public final class UiSound {
-    private static final SoundEvent HOVER = event("ui.hover");
-    private static final SoundEvent CLICK = event("ui.click");
     private static final SoundEvent CONFIRM = event("ui.confirm");
-    private static final SoundEvent OPEN = event("ui.open");
     private static final SoundEvent FORWARD = event("ui.forward");
     private static final SoundEvent BACK = event("ui.back");
     private static final SoundEvent TICK = event("ui.tick");
@@ -27,8 +24,8 @@ public final class UiSound {
     private static final SoundEvent CLASH = event("ui.clash");
 
     /** Choque de las tarjetas en la presentación VS. */
-    public static void clash() {
-        play(CLASH, 1f, .7f);
+    public static void clash(float pitch, float motion) {
+        play(CLASH, pitch, .37f + .24f * motion);
     }
 
     /** Aviso de invitación o reto. */
@@ -54,24 +51,24 @@ public final class UiSound {
     /** Tic muy suave al entrar el ratón en un control. */
     public static void hover() {
         long now = System.nanoTime();
-        if (now - lastHover < 45_000_000L) return;
+        if (now - lastHover < 150_000_000L) return;
         lastHover = now;
-        play(HOVER, .96f + (float) Math.random() * .08f, .35f);
+        play(SoundEvents.UI_BUTTON_CLICK.value(), .82f, .045f);
     }
 
     /** Clic con un brillo cristalino. */
     public static void click() {
-        play(CLICK, .97f + (float) Math.random() * .06f, .55f);
+        play(SoundEvents.UI_BUTTON_CLICK.value(), .94f, .19f);
     }
 
     /** Acción principal (Jugar, Ranked, buscar modo): campanilla. */
     public static void confirm() {
-        play(CONFIRM, 1f, .6f);
+        play(CONFIRM, .92f, .24f);
     }
 
     /** Apertura del menú desde el juego. */
     public static void open() {
-        play(OPEN, 1f, .5f);
+        play(FORWARD, .92f, .14f);
     }
 
     public static void victory() {
@@ -104,11 +101,11 @@ public final class UiSound {
 
     /** Sonido vanilla de las entradas del escenario de skin (mazo, lanza, cubo, tajos), con el volumen de la interfaz. */
     static void stage(SoundEvent sound, float pitch, float volume) {
-        play(sound, pitch, volume);
+        play(sound, pitch, volume * .55f);
     }
 
     /** Paso entre paneles: golpe de aire, ascendente hacia delante y descendente al volver. */
     public static void swoosh(boolean forward) {
-        play(forward ? FORWARD : BACK, 1f, .4f);
+        play(forward ? FORWARD : BACK, .92f, .15f);
     }
 }

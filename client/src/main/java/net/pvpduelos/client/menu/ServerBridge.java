@@ -109,7 +109,7 @@ public final class ServerBridge {
 
     private static void listen(String channel, Consumer<String> receiver) {
         var type = new CustomPacketPayload.Type<BridgeMessage>(Identifier.fromNamespaceAndPath("pvpduelos", channel));
-        PayloadTypeRegistry.playS2C().register(type,
+        PayloadTypeRegistry.clientboundPlay().register(type,
                 ByteBufCodecs.STRING_UTF8.map(text -> new BridgeMessage(type, text), BridgeMessage::text));
         ClientPlayNetworking.registerGlobalReceiver(type, (message, context) -> receiver.accept(message.text()));
     }
@@ -117,7 +117,7 @@ public final class ServerBridge {
     /** Cierra el menú abierto, p. ej. cuando empieza la presentación de un duelo. */
     private static void closePanel() {
         var client = Minecraft.getInstance();
-        if (client.screen instanceof DuelPanel) client.setScreen(null);
+        if (client.gui.screen() instanceof DuelPanel) client.gui.setScreen(null);
     }
 
     private static long deadlineIn(long seconds) {
@@ -125,8 +125,8 @@ public final class ServerBridge {
     }
 
     private static void openMenu(Minecraft client) {
-        if (client.player != null && client.screen == null && !client.hasSingleplayerServer()) {
-            client.setScreen(Session.restoreStatus == RestoreStatus.NONE ? new LobbyScreen() : new RecoveryScreen());
+        if (client.player != null && client.gui.screen() == null && !client.hasSingleplayerServer()) {
+            client.gui.setScreen(Session.restoreStatus == RestoreStatus.NONE ? new LobbyScreen() : new RecoveryScreen());
         }
     }
 
@@ -137,11 +137,11 @@ public final class ServerBridge {
                 case "queue_counts" -> readQueueCounts(payload);
                 case "staff_state" -> {
                     StaffScreen.staffState = StaffState.read(payload);
-                    if (Minecraft.getInstance().screen instanceof StaffScreen screen) screen.reload();
+                    if (Minecraft.getInstance().gui.screen() instanceof StaffScreen screen) screen.reload();
                 }
                 case "staff_player" -> {
                     StaffScreen.staffPlayer = StaffPlayer.read(payload);
-                    if (Minecraft.getInstance().screen instanceof StaffScreen screen) screen.reload();
+                    if (Minecraft.getInstance().gui.screen() instanceof StaffScreen screen) screen.reload();
                 }
                 case "arena_states" -> {
                     var modes = payload.getAsJsonObject("modes");
@@ -154,15 +154,15 @@ public final class ServerBridge {
                     Session.arenaEditAcknowledgements = payload.has("arenaEditAck") && payload.get("arenaEditAck").getAsBoolean();
                 }
                 case "arena_edit_failed" -> {
-                    if (Minecraft.getInstance().screen instanceof ArenaModes screen) {
+                    if (Minecraft.getInstance().gui.screen() instanceof ArenaModes screen) {
                         screen.editFailed(payload.get("requestId").getAsString(), payload.get("reason").getAsString());
                     }
                 }
                 case "kit_capture_preview" -> {
-                    if (Minecraft.getInstance().screen instanceof CaptureKitScreen screen) screen.receivePreview(payload);
+                    if (Minecraft.getInstance().gui.screen() instanceof CaptureKitScreen screen) screen.receivePreview(payload);
                 }
                 case "kit_capture_result" -> {
-                    if (Minecraft.getInstance().screen instanceof CaptureKitScreen screen) screen.receiveResult(payload);
+                    if (Minecraft.getInstance().gui.screen() instanceof CaptureKitScreen screen) screen.receiveResult(payload);
                 }
                 case "party_state" -> readParty(payload);
                 case "team_offer" -> readTeamChallenge(payload);
@@ -173,7 +173,7 @@ public final class ServerBridge {
                         payload.has("spawnPreview") && payload.get("spawnPreview").getAsBoolean(),
                         readText(payload, "third"), readText(payload, "fourth"));
                 case "arena_publish_failed" -> {
-                    if (Minecraft.getInstance().screen instanceof ArenaEditor screen) {
+                    if (Minecraft.getInstance().gui.screen() instanceof ArenaEditor screen) {
                         screen.publishFailed(payload.get("requestId").getAsString(), payload.get("reason").getAsString());
                     }
                 }
@@ -203,7 +203,7 @@ public final class ServerBridge {
                     boolean acknowledges = payload.has("kitAck") && payload.get("kitAck").getAsBoolean();
                     Session.KITS.putAll(next);
                     Session.kitAcknowledgements = acknowledges;
-                    if (Minecraft.getInstance().screen instanceof KitScreen screen) screen.receiveKits(payload);
+                    if (Minecraft.getInstance().gui.screen() instanceof KitScreen screen) screen.receiveKits(payload);
                 }
                 case "top" -> {
                     var entries = new ArrayList<Standing>();
@@ -279,7 +279,7 @@ public final class ServerBridge {
             String inviter = data.has("inviter") ? data.get("inviter").getAsString() : "Un jugador";
             float life = deadline == 0 ? 6f : Math.max(6f, (deadline - System.nanoTime()) / 1_000_000_000f);
             Session.NOTICES.push(new Notices.Notice("Invitación de party", inviter + " te invita a su party", 0xFF86E9B9,
-                    null, new ItemStack(Items.WHITE_BANNER), Session.menuHint(), life));
+                    null, new ItemStack(Items.BANNER.white()), Session.menuHint(), life));
         }
         var available = new ArrayList<String>();
         if (data.get("available") instanceof JsonArray list) {
@@ -291,7 +291,7 @@ public final class ServerBridge {
         Session.partyView = new PartyView(List.copyOf(members), data.get("leader").getAsBoolean(),
                 Math.clamp(data.get("maxMembers").getAsInt(), 1, 8),
                 data.has("inviter") ? data.get("inviter").getAsString() : null, token, deadline, List.copyOf(available));
-        var screen = Minecraft.getInstance().screen;
+        var screen = Minecraft.getInstance().gui.screen();
         if (screen instanceof PartyScreen partyScreen) partyScreen.receiveParty(message);
         if (rosterChanged && Session.seasonStats != null) {
             Session.seasonStats.remove(SeasonCategory.DUO.key);
@@ -325,12 +325,12 @@ public final class ServerBridge {
         Session.teamChallengesSupported = true;
         String feedback = Objects.requireNonNullElse(readText(payload, "message"), "");
         var client = Minecraft.getInstance();
-        if (client.screen instanceof TeamChallengeScreen screen) {
+        if (client.gui.screen() instanceof TeamChallengeScreen screen) {
             screen.receive(feedback);
-        } else if (client.screen instanceof SendChallengeScreen screen && screen.teams) {
+        } else if (client.gui.screen() instanceof SendChallengeScreen screen && screen.teams) {
             if (Session.activeTeamChallenge() != null && screen.parent instanceof TeamChallengeScreen parent) {
                 parent.receive(feedback);
-                client.setScreen(parent);
+                client.gui.setScreen(parent);
             } else {
                 screen.complete(feedback.isEmpty() ? "No hay un reto vigente." : feedback);
             }
@@ -372,38 +372,38 @@ public final class ServerBridge {
         var client = Minecraft.getInstance();
         if (client.player == null || client.hasSingleplayerServer()) return;
         if ("arenas".equals(message)) {
-            client.setScreen(new ArenaModes());
+            client.gui.setScreen(new ArenaModes());
         } else if ("staff".equals(message)) {
-            client.setScreen(new StaffScreen(StaffTab.SUMMARY));
+            client.gui.setScreen(new StaffScreen(StaffTab.SUMMARY));
         } else if ("editor:fin".equals(message)) {
             Session.editingMode = null;
             Session.arenaDraft = null;
-            if (client.screen instanceof ArenaEditor || client.screen instanceof DiscardArenaScreen
-                    || client.screen instanceof ArenaTeamSpawns) client.setScreen(null);
+            if (client.gui.screen() instanceof ArenaEditor || client.gui.screen() instanceof DiscardArenaScreen
+                    || client.gui.screen() instanceof ArenaTeamSpawns) client.gui.setScreen(null);
         } else if (message.startsWith("editor:") && Mode.byId(message.substring(7)) instanceof Mode mode) {
             Session.editingMode = mode;
-            client.setScreen(new ArenaEditor(mode));
+            client.gui.setScreen(new ArenaEditor(mode));
         }
     }
 
     static void replaceServerMenu(Minecraft client) {
         if (!Session.compatibleServer || client.player == null || client.hasSingleplayerServer()
-                || !(client.screen instanceof ContainerScreen container)) return;
+                || !(client.gui.screen() instanceof ContainerScreen container)) return;
         String title = container.getTitle().getString();
         if ("PvPDuelos · Lobby".equals(title) || "⚔ Duelos PvP".equals(title)) {
             client.player.closeContainer();
-            client.setScreen(new LobbyScreen());
+            client.gui.setScreen(new LobbyScreen());
             return;
         }
         if ("✦ Editor de arenas".equals(title)) {
             client.player.closeContainer();
-            client.setScreen(new ArenaModes());
+            client.gui.setScreen(new ArenaModes());
             return;
         }
         for (Mode mode : Mode.ALL) {
             if (title.equals("Editor · " + mode.name())) {
                 client.player.closeContainer();
-                client.setScreen(new ArenaEditor(mode));
+                client.gui.setScreen(new ArenaEditor(mode));
                 return;
             }
         }
@@ -587,7 +587,7 @@ public final class ServerBridge {
         lobby.searching(mode.name(), ranked, new ItemStack(mode.icon()), mode.accent(), elapsed, estimate);
         if (queue.has("arenaReady")) lobby.arenaStatus(mode.name(), ranked, queue.get("arenaReady").getAsBoolean());
         var client = Minecraft.getInstance();
-        if (client.screen instanceof ModesScreen screen && screen.awaiting(modeId, ranked)) client.setScreen(null);
+        if (client.gui.screen() instanceof ModesScreen screen && screen.awaiting(modeId, ranked)) client.gui.setScreen(null);
     }
 
     private static void readCombatHud(String text) {
@@ -613,9 +613,9 @@ public final class ServerBridge {
                     if (Session.rematchOffer != null && Session.rematchOffer.id().toString().equals(matchId)) Session.rematchOffer = null;
                 }
                 case "challenge_feedback" -> {
-                    if (Minecraft.getInstance().screen instanceof SendChallengeScreen screen && !screen.teams) {
+                    if (Minecraft.getInstance().gui.screen() instanceof SendChallengeScreen screen && !screen.teams) {
                         screen.complete(event.get("message").getAsString());
-                    } else if (Minecraft.getInstance().screen instanceof RematchScreen screen) {
+                    } else if (Minecraft.getInstance().gui.screen() instanceof RematchScreen screen) {
                         screen.feedback = event.get("message").getAsString();
                     }
                 }
@@ -633,7 +633,7 @@ public final class ServerBridge {
                     }
                 }
                 case "queue_rejected" -> {
-                    if (Minecraft.getInstance().screen instanceof ModesScreen screen
+                    if (Minecraft.getInstance().gui.screen() instanceof ModesScreen screen
                             && screen.awaiting(event.get("mode").getAsString(), event.get("ranked").getAsBoolean())) {
                         screen.rejectSearch(event.get("message").getAsString());
                     }
@@ -653,7 +653,7 @@ public final class ServerBridge {
                     var versus = Session.versus;
                     if (versus != null && versus.preparing() && !versus.expired() && versus.accepts(matchId)) {
                         versus.countdown(event.get("value").getAsInt());
-                        Minecraft.getInstance().gui.clearTitles();
+                        Minecraft.getInstance().gui.hud.clearTitles();
                     }
                 }
                 case "fight" -> beginFight(matchId);
@@ -663,9 +663,9 @@ public final class ServerBridge {
                     Session.COMBAT.finished(event);
                     readRematch(event);
                     var client = Minecraft.getInstance();
-                    if (client.screen instanceof ActiveDuelControls controls
-                            && (matchId == null || controls.duel.id().toString().equals(matchId))) client.setScreen(null);
-                    client.gui.clearTitles();
+                    if (client.gui.screen() instanceof ActiveDuelControls controls
+                            && (matchId == null || controls.duel.id().toString().equals(matchId))) client.gui.setScreen(null);
+                    client.gui.hud.clearTitles();
                 }
                 default -> { }
             }
@@ -770,7 +770,7 @@ public final class ServerBridge {
 
     static void beginFight(String matchId) {
         if (Session.versus != null && Session.versus.accepts(matchId) && Session.versus.beginFight()) {
-            Minecraft.getInstance().gui.clearTitles();
+            Minecraft.getInstance().gui.hud.clearTitles();
         }
     }
 }

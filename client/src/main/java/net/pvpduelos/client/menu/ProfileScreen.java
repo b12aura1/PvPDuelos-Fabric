@@ -7,9 +7,9 @@ import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.PlayerFaceRenderer;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.entity.EquipmentSlot;
@@ -66,6 +66,10 @@ final class ProfileScreen extends DuelPanel {
     private Button next;
     final boolean duoOnly;
     private SeasonCategory seasonCategory;
+    private JsonObject displayedSeasonModes;
+    private long seasonRevealedAt;
+    private List<HistoryRow> displayedHistory;
+    private long historyRevealedAt;
     private final Map<SeasonCategory, Button> seasonButtons = new EnumMap<>(SeasonCategory.class);
     private long historyRequestedAt;
     private final Map<Mode, ItemStack> icons = new HashMap<>();
@@ -73,6 +77,21 @@ final class ProfileScreen extends DuelPanel {
     private int hoverX;
     private int hoverY;
     /** Escenario con la skin a la izquierda (solo vista Modos en pantallas anchas). */
+    private RankedCatalog practiceCatalog;
+    private boolean practice;
+    private record Preview(Card card, Mode mode, PracticeTiers.Profile profile) {}
+    private final List<Preview> profileCards = new ArrayList<>();
+    private Preview selectedPreview;
+    private Preview pointedPreview;
+    private long pointedAt;
+    ProfileScreen(Screen parent, RankedCatalog catalog) {
+        this(parent, ProfileTab.MODES);
+        practiceCatalog = catalog;
+    }
+
+    void refreshPracticeCatalog(RankedCatalog catalog) {
+        practiceCatalog = catalog;
+    }
     private int stageWidth;
     private Portrait portrait;
     private final SkinStage skin = new SkinStage();
@@ -85,6 +104,14 @@ final class ProfileScreen extends DuelPanel {
     @Override
     int[] stageArea() {
         return stageWidth > 0 ? new int[] {left + 12, top + 67, left + 12 + stageWidth - 8, top + panelHeight - 28} : null;
+    }
+
+    @Override
+    boolean stageClicked() {
+        float motion = UiKit.motion(minecraft);
+        if (!practice || selectedPreview == null || motion <= 0f) return false;
+        skin.perform(SkinStage.stanceForMode(selectedPreview.mode().command(), selectedPreview.mode().name()), motion);
+        return true;
     }
 
     /** Modo con más Elo entre los calibrados, o null. */
@@ -109,40 +136,66 @@ final class ProfileScreen extends DuelPanel {
 
     /** Skin del jugador sobre un pedestal del color de su mejor rango, con el objeto de ese modo en la mano. */
     private final Hover rankShine = new Hover();
+    private Mode framedMode;
+    private long framedModeAt;
+    private ProgressMotion stageProgress;
 
-    private void renderProfileStage(GuiGraphics g, int x, int y, int right, int bottom) {
-        Mode best = bestMode();
-        JsonObject rank = best != null && Session.ratings.get(best.command()) instanceof JsonObject stats
+    private void renderProfileStage(GuiGraphicsExtractor g, int x, int y, int right, int bottom) {
+        Mode best = practice ? (selectedPreview == null ? null : selectedPreview.mode()) : bestMode();
+        JsonObject rank = !practice && best != null && Session.ratings.get(best.command()) instanceof JsonObject stats
                 && stats.get("rank") instanceof JsonObject r ? r : null;
-        int accent = rankColor(rank, UiKit.ACCENT);
+        var viewed = selectedPreview == null ? null : selectedPreview.profile();
+        String division = viewed != null ? viewed.tier() : rank == null ? null : rank.get("label").getAsString();
+        int accent = viewed != null ? viewed.color() : rankColor(rank, best == null ? UiKit.ACCENT : best.accent());
         float motion = UiKit.motion(minecraft);
         float time = seconds();
+        long now = System.nanoTime();
+        if (framedModeAt == 0 || framedMode != best) {
+            if (practice && best != null) stageClicked();
+            framedMode = best;
+            framedModeAt = now;
+            stageProgress = null;
+        }
         UiKit.framed(g, x, y, right, bottom, 8, UiKit.mix(UiKit.OUTLINE, accent, .4f),
                 UiKit.mix(0xFF1D1E23, accent, .06f), UiKit.PANEL);
         UiKit.stageGlow(g, x, y, right, bottom, accent, 1f);
+        float scene = (now - framedModeAt) / 580_000_000f;
+        UiKit.cinematicSweep(g, x + 4, y + 16, right - 4, bottom - 17,
+                accent, 1, scene, motion * .55f);
         int middle = (x + right) / 2;
         float beam = motion > 0f ? .8f + .2f * (float) Math.sin(time * 1.3f) : 1f;
         UiKit.beam(g, middle, y + 1, bottom - 30, 30f, accent, .18f * beam, 0f);
-        portrait.equip(EquipmentSlot.MAINHAND, best == null ? ItemStack.EMPTY : icons.getOrDefault(best, ItemStack.EMPTY));
-        int badgeSpace = rank != null ? 34 : 14;
-        int size = Math.min(38, (bottom - y - badgeSpace - 14) / 2);
+        if (practice && best != null) {
+            UiKit.fittedText(g, font, best.name(), middle, y + 8, right - x - 18, accent, true);
+        }
+        int badgeSpace = division != null ? 34 : 14;
+        int size = Math.max(1, Math.min(54, Math.min((right - x) / 2, (bottom - y - badgeSpace - 20) / 2)));
         float mid = (y + 6 + bottom - badgeSpace) / 2f;
         float feet = mid + size * .96f;
         float yaw = skin.update(motion) + (float) Math.sin(time * .7) * 6f * motion;
         SkinStage.pedestal(g, middle, feet, size * .62f, accent, time, motion, false);
-        SkinStage.renderLookingAt(g, x + 4, y + 4, right - 4, bottom - badgeSpace, size, .0625f, portrait, yaw,
-                hoverX, hoverY, SkinStage.Stance.IDLE, time);
+        var stance = practice && best != null ? SkinStage.stanceForMode(best.command(), best.name()) : SkinStage.Stance.IDLE;
+        var act = practice ? skin.act(motion) : null;
+        ItemStack held = skin.heldOverride(act);
+        portrait.equip(EquipmentSlot.MAINHAND, held != null ? held
+                : best == null ? ItemStack.EMPTY : icons.getOrDefault(best, ItemStack.EMPTY));
+        skin.bounds(x + 2, y + 17, right - 2, bottom - badgeSpace);
+        skin.renderEffects(g, middle, feet, size, accent, motion, false, act);
+        skin.renderPreview(g, x + 4, y + 4, right - 4, bottom - badgeSpace, size, .0625f, portrait, yaw,
+                hoverX, hoverY, stance, time, act);
         SkinStage.pedestal(g, middle, feet, size * .62f, accent, time, motion, true);
-        if (rank != null) {
-            int tier = RankBadge.tierOf(rank.get("label").getAsString());
-            float reveal = motion > 0f ? UiKit.ease((time - .18f) / .36f) : 1f;
-            float lift = (1f - reveal) * motion;
+        skin.renderEffects(g, middle, feet, size, accent, motion, true, act);
+        if (division != null) {
+            Integer progress = viewed == null ? null : viewed.progress();
+            int tier = viewed != null ? viewed.badge() : RankBadge.tierOf(division);
+            float reveal = 1f - (1f - UiKit.settle(scene * 1.55f)) * motion;
+            float lift = UiKit.arrivalOffset(scene * 1.35f, .22f * motion) * motion;
             float badge = 24f;
-            float badgeY = bottom - 36 + lift * 6f;
+            float badgeY = bottom - (progress == null ? 36 : 41) + lift * 6f;
             boolean overBadge = hovering(middle - badge / 2f, badgeY, middle + badge / 2f, badgeY + badge);
             rankShine.entered(overBadge);
-            if (reveal > .08f) {
-                float flare = UiKit.lightPulse((time - .18f) / .55f, motion);
+            if (tier >= 0) {
+                float flare = UiKit.lightPulse(scene, motion);
                 float hoverFlare = overBadge
                         ? UiKit.lightPulse((System.nanoTime() - rankShine.since()) / 560_000_000f, motion) : 0f;
                 UiKit.glowEllipse(g, middle, badgeY + badge / 2f, 23f, 17f,
@@ -152,12 +205,30 @@ final class ProfileScreen extends DuelPanel {
                         badgeY + (badge - drawSize) / 2f, drawSize,
                         hoverFlare > 0f ? (System.nanoTime() - rankShine.since()) / 1_000_000_000f : time * motion, 0, true);
             }
-            if (reveal > .04f) {
-                UiKit.fittedText(g, font, rank.get("label").getAsString(), middle, bottom - 11,
-                        right - x - 8, UiKit.alpha(accent, reveal), true);
+            String label = progress == null ? division : division + " · " + progress + " %";
+            UiKit.fittedText(g, font, label, middle, bottom - (progress == null ? 11 : 15),
+                    right - x - 8, UiKit.mix(UiKit.TEXT_DARK, accent, .55f + .45f * reveal), true);
+            if (progress != null) {
+                float target = Math.clamp(progress / 100f, 0f, 1f);
+                if (stageProgress == null || stageProgress.target() != target || stageProgress.division() != tier) {
+                    float from = stageProgress == null || target <= 0f ? 0f : stageProgress.at(now);
+                    stageProgress = new ProgressMotion(tier, from, target, now);
+                }
+                float fill = target + (stageProgress.at(now) - target) * motion;
+                int start = x + 12;
+                int end = right - 12;
+                int filled = start + Math.round((end - start) * fill);
+                UiKit.round(g, start, bottom - 5, end, bottom - 3, 1, UiKit.WELL_EDGE);
+                if (filled > start) {
+                    UiKit.roundGradient(g, start, bottom - 5, filled, bottom - 3, 1,
+                            UiKit.mix(accent, UiKit.TEXT_DARK, .30f), accent);
+                }
+            } else {
+                stageProgress = null;
             }
         } else {
-            UiKit.fittedText(g, font, "Sin rango aún", middle, bottom - 11, right - x - 8, UiKit.TEXT_MUTED, true);
+            UiKit.fittedText(g, font, practice ? "Rango por consultar" : "Sin rango aún", middle, bottom - 11,
+                    right - x - 8, UiKit.TEXT_MUTED, true);
         }
     }
 
@@ -165,7 +236,7 @@ final class ProfileScreen extends DuelPanel {
         return hoverX >= x1 && hoverX < x2 && hoverY >= y1 && hoverY < y2;
     }
 
-    private void tooltip(GuiGraphics graphics, List<Component> lines) {
+    private void tooltip(GuiGraphicsExtractor graphics, List<Component> lines) {
         if (!lines.isEmpty()) menuTooltip(lines, screenX(hoverX), screenY(hoverY));
     }
 
@@ -192,6 +263,11 @@ final class ProfileScreen extends DuelPanel {
 
     @Override
     protected void init() {
+        practice = practiceCatalog != null;
+        if (practice) {
+            initPractice();
+            return;
+        }
         int rows = width >= 392 ? 2 : 3;
         cardHeight = Math.clamp((height - 126) / rows - 10, 31, 47);
         boolean wide = view == ProfileTab.MODES && !duoOnly && width >= 640 && height >= 230
@@ -242,24 +318,78 @@ final class ProfileScreen extends DuelPanel {
     }
 
     private static final int CHART_HEIGHT = 60;
+    private List<HistoryRow> rankedHistorySource;
+    private List<HistoryRow> rankedHistoryRows = List.of();
 
     /** Cambios de Elo de las partidas Ranked 1 contra 1 del historial, de la más antigua a la más reciente. */
     private List<HistoryRow> rankedHistory() {
-        if (Session.historyRows == null) return List.of();
+        List<HistoryRow> source = Session.historyRows;
+        if (source == rankedHistorySource) return rankedHistoryRows;
+        rankedHistorySource = source;
+        if (source == null) {
+            rankedHistoryRows = List.of();
+            return rankedHistoryRows;
+        }
         var matches = new ArrayList<HistoryRow>();
-        for (HistoryRow row : Session.historyRows) {
+        for (HistoryRow row : source) {
             if (row.ranked() && !row.teams() && row.eloDelta() != null) matches.add(row);
         }
         Collections.reverse(matches);
-        return matches;
+        rankedHistoryRows = matches;
+        return rankedHistoryRows;
     }
 
     private int chartSpace() {
         return view == ProfileTab.HISTORY && panelHeight >= 200 && rankedHistory().size() >= 2 ? CHART_HEIGHT + 8 : 0;
     }
 
-    /** Evolución acumulada del Elo en las últimas partidas Ranked: línea con relleno, puntos y total. */
-    private void renderEloChart(GuiGraphics g, List<HistoryRow> matches, int x, int y, int right, int height) {
+    /** Resumen de las modalidades disponibles en el catálogo actual de TryPvP. */
+    private void initPractice() {
+        Mode previous = selectedPreview == null ? null : selectedPreview.mode();
+        selectedPreview = null;
+        pointedPreview = null;
+        profileCards.clear();
+        layout(560, Math.min(300, Math.max(192, height - 12)));
+        stageWidth = panelWidth >= 390 && minecraft.player != null && minecraft.level != null ? panelWidth / 3 : 0;
+        if (stageWidth > 0 && portrait == null) portrait = new Portrait(minecraft.level, minecraft.player.getGameProfile());
+        int x = left + 12 + stageWidth;
+        int room = panelWidth - 24 - stageWidth;
+        var entries = practiceCatalog.modes().entrySet().stream().filter(entry -> entry.getValue().profile() != null).toList();
+        int columns = stageWidth > 0 && entries.size() <= 4 && panelHeight >= 225 ? 1 : 2;
+        int cell = (room - (columns - 1) * 5) / columns;
+        int step = Math.min(54, (panelHeight - 92) / Math.max(1, Math.ceilDiv(entries.size(), columns)));
+        for (int i = 0; i < entries.size(); i++) {
+            var entry = entries.get(i);
+            Mode mode = entry.getKey();
+            icons.put(mode, entry.getValue().icon());
+            var known = PracticeTiers.profile(mode.command());
+            var summary = entry.getValue().summary();
+            boolean sameTier = known != null && (summary == null || summary.tier().equals(known.tier()));
+            var data = summary == null || (sameTier && summary.progress() == null) ? known : summary;
+            var stats = sameTier ? PracticeTiers.metrics(known) : null;
+            String detail = data == null ? "Ver estadísticas" : data.tier() +
+                    (data.progress() == null ? "" : " · " + data.progress() + " %");
+            Card card = addRenderableWidget(new Card(mode.name(), () -> detail, entry.getValue().icon(),
+                    data == null ? mode.accent() : data.color(),
+                    () -> {
+                        profileCards.stream().filter(candidate -> candidate.mode().equals(mode)).findFirst()
+                                .ifPresent(candidate -> selectedPreview = candidate);
+                        TryPvPBridge.openPractice(minecraft, TryPvPBridge.Section.PROFILE, mode);
+                    },
+                    x + i % columns * (cell + 5), top + 66 + i / columns * step, cell, step - 4));
+            if (data != null && data.progress() != null) card.progress(() -> new ModeStats.Progress(data.progress() / 100f, data.color()));
+            var preview = new Preview(card, mode, data);
+            profileCards.add(preview);
+            if (selectedPreview == null || mode.equals(previous)) selectedPreview = preview;
+            if (data != null && data.badge() >= 0) card.badge(data::badge).badgeLabel(data::tier);
+            if (stats != null && !stats.description().isEmpty()) {
+                card.setTooltip(net.minecraft.client.gui.components.Tooltip.create(Component.literal(detail + "\n" + stats.description())));
+            }
+        }
+        action("Atrás", this::onClose, left + 12, top + panelHeight - 24, Math.min(104, room));
+    }
+
+    private void renderEloChart(GuiGraphicsExtractor g, List<HistoryRow> matches, int x, int y, int right, int height) {
         int n = matches.size();
         int[] cumulative = new int[n + 1];
         for (int i = 0; i < n; i++) cumulative[i + 1] = cumulative[i] + matches.get(i).eloDelta();
@@ -269,16 +399,19 @@ final class ProfileScreen extends DuelPanel {
             min = Math.min(min, value);
             max = Math.max(max, value);
         }
-        if (max == min) max = min + 1;
+        if (max == min) {
+            min = -1;
+            max = 1;
+        }
         int change = cumulative[n];
-        int color = change >= 0 ? WIN : LOSS;
+        int color = change > 0 ? WIN : change < 0 ? LOSS : UiKit.TEXT_MUTED;
         UiKit.framed(g, x, y, right, y + height, 6, UiKit.mix(UiKit.WELL_EDGE, color, .25f),
                 UiKit.mix(UiKit.WELL, color, .05f), UiKit.PANEL_SHADE);
         String title = "Elo · últimas " + n + " Ranked";
         String total = (change > 0 ? "+" : "") + change;
         int totalWidth = UiKit.width(font, total);
         UiKit.fittedText(g, font, title, x + 8, y + 4, right - x - totalWidth - 24, UiKit.TEXT_MUTED, false);
-        g.drawString(font, UiKit.text(total), right - 8 - totalWidth, y + 4, color, false);
+        g.text(font, UiKit.text(total), right - 8 - totalWidth, y + 4, color, false);
 
         int px1 = x + 10;
         int px2 = right - 10;
@@ -295,8 +428,9 @@ final class ProfileScreen extends DuelPanel {
         int zero = Math.round(py2 - (0 - min) / (float) (max - min) * (py2 - py1));
         for (int dx = px1; dx < px2; dx += 5) g.fill(dx, zero, Math.min(px2, dx + 2), zero + 1, UiKit.alpha(UiKit.TEXT_MUTED, .25f));
 
-        float reveal = growth(0);
         float motion = UiKit.motion(minecraft);
+        float age = (System.nanoTime() - historyRevealedAt) / 1_000_000_000f;
+        float reveal = motion <= 0f ? 1f : UiKit.ease(age / .6f);
         float revealX = px1 + (px2 - px1) * reveal;
         int fillEnd = Math.round(revealX);
         for (int column = px1; column < fillEnd; column += 2) {
@@ -318,6 +452,8 @@ final class ProfileScreen extends DuelPanel {
                 UiKit.glow(g, endX, endY, 7f, UiKit.alpha(segmentColor, .52f * motion));
             }
         }
+        int hoveredPoint = 0;
+        float closestDistance = Float.POSITIVE_INFINITY;
         for (int i = 0; i <= n; i++) {
             if (xs[i] > revealX + .5f) break;
             int delta = i == 0 ? 0 : matches.get(i - 1).eloDelta();
@@ -327,12 +463,24 @@ final class ProfileScreen extends DuelPanel {
             g.fill(cx - 2, cy - 2, cx + 3, cy + 3, UiKit.PANEL_SHADE);
             g.fill(cx - 1, cy - 1, cx + 2, cy + 2, pointColor);
             if (i > 0 && hovering(cx - 4, cy - 4, cx + 5, cy + 5)) {
-                HistoryRow match = matches.get(i - 1);
-                UiKit.ring(g, cx + .5f, cy + .5f, 4f, 1f, pointColor);
-                tooltip(g, List.of(line(match.mode() + " · " + match.opponent(), UiKit.TEXT_DARK),
-                        line((delta > 0 ? "+" : "") + delta + " Elo", delta >= 0 ? WIN : LOSS),
-                        line("Acumulado: " + (cumulative[i] > 0 ? "+" : "") + cumulative[i], UiKit.TEXT_MUTED)));
+                float dx = hoverX - xs[i];
+                float dy = hoverY - ys[i];
+                float distance = dx * dx + dy * dy;
+                if (distance < closestDistance) {
+                    closestDistance = distance;
+                    hoveredPoint = i;
+                }
             }
+        }
+        if (hoveredPoint > 0) {
+            HistoryRow match = matches.get(hoveredPoint - 1);
+            int delta = match.eloDelta();
+            int pointColor = delta > 0 ? WIN : delta < 0 ? LOSS : UiKit.TEXT_MUTED;
+            UiKit.ring(g, xs[hoveredPoint] + .5f, ys[hoveredPoint] + .5f, 4f, 1f, pointColor);
+            int runningTotal = cumulative[hoveredPoint];
+            tooltip(g, List.of(line(match.mode() + " · " + match.opponent(), UiKit.TEXT_DARK),
+                    line((delta > 0 ? "+" : "") + delta + " Elo", pointColor),
+                    line("Acumulado: " + (runningTotal > 0 ? "+" : "") + runningTotal, UiKit.TEXT_MUTED)));
         }
         if (reveal >= 1f && motion > 0f) {
             float pulse = (seconds() % 1.6f) / 1.6f;
@@ -392,7 +540,7 @@ final class ProfileScreen extends DuelPanel {
     }
 
     @Override
-    boolean paged() { return view != ProfileTab.SEASON; }
+    boolean paged() { return !practice && view != ProfileTab.SEASON; }
 
     @Override
     void wheelPage(int direction) {
@@ -401,6 +549,7 @@ final class ProfileScreen extends DuelPanel {
 
     @Override
     String subtitle() {
+        if (practice) return "Resumen competitivo por modalidad";
         String title = view == ProfileTab.SEASON && Session.seasonStats != null && Session.seasonStats.has("name")
                 ? Session.seasonStats.get("name").getAsString() : super.subtitle();
         if (duoOnly && Session.seasonStats != null && Session.seasonStats.has("duoPartner")) {
@@ -416,10 +565,10 @@ final class ProfileScreen extends DuelPanel {
     private void tab(ProfileTab next) {
         if (next == ProfileTab.MODES) {
             nextDirection = -1;
-            minecraft.setScreen(new EloScreen(parent));
+            minecraft.gui.setScreen(new EloScreen(parent));
         } else if (next != view) {
             nextDirection = next.ordinal() > view.ordinal() ? 1 : -1;
-            minecraft.setScreen(new ProfileScreen(parent, next));
+            minecraft.gui.setScreen(new ProfileScreen(parent, next));
         }
     }
 
@@ -440,9 +589,42 @@ final class ProfileScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         hoverX = mouseX;
         hoverY = mouseY;
+        if (practice) {
+            if (stageWidth > 0 && !skin.pressed()) {
+                Preview pointed = null;
+                for (var preview : profileCards) {
+                    boolean active = minecraft.getLastInputType().isKeyboard() ? preview.card().focusedFromKeyboard()
+                            : preview.card().coversPointer(mouseX, mouseY);
+                    if (active) {
+                        pointed = preview;
+                        break;
+                    }
+                }
+                if (pointedPreview != pointed) {
+                    pointedPreview = pointed;
+                    pointedAt = pointed == null ? 0L : System.nanoTime();
+                }
+                boolean immediate = minecraft.getLastInputType().isKeyboard() || UiKit.motion(minecraft) <= 0f;
+                if (pointed != null && pointedAt != 0L
+                        && (immediate || System.nanoTime() - pointedAt >= 75_000_000L)) {
+                    pointedAt = 0L;
+                    boolean replay = selectedPreview == pointed && skin.act(UiKit.motion(minecraft)) == null;
+                    selectedPreview = pointed;
+                    if (replay) stageClicked();
+                }
+            }
+            if (stageWidth > 0 && portrait != null) renderProfileStage(graphics, left + 12, top + 67,
+                    left + stageWidth + 4, top + panelHeight - 28);
+            if (minecraft.player != null) {
+                PlayerFaceExtractor.extractRenderState(graphics, minecraft.player.getSkin(), left + 14, top + 41, 18);
+                UiKit.fittedText(graphics, font, minecraft.player.getGameProfile().name(), left + 38, top + 47,
+                        panelWidth - 52, UiKit.TEXT_DARK, false);
+            }
+            return;
+        }
         int last = lastPage();
         page = Math.min(page, last);
         previous.active = page > 0;
@@ -522,16 +704,30 @@ final class ProfileScreen extends DuelPanel {
         }
     }
 
-    private void renderSeason(GuiGraphics graphics, int x, int y, int right, int bottom) {
+    private void renderSeason(GuiGraphicsExtractor graphics, int x, int y, int right, int bottom) {
         int center = (x + right) / 2;
         updateSeasonButtons();
-        if (Session.seasonStats == null || !(Session.seasonStats.get(seasonCategory.key) instanceof JsonObject modes)) {
-            String status = seconds() < 3f ? "Cargando temporada…" : duoOnly
-                    ? "Se necesita una party de dos para ver los resultados del dúo."
-                    : "El servidor no envió estadísticas para este formato.";
-            statusLine(graphics, center, y + 9, right - x, status, seconds() < 3f);
+        JsonObject season = Session.seasonStats;
+        if (season == null || !(season.get(seasonCategory.key) instanceof JsonObject modes)) {
+            displayedSeasonModes = null;
+            boolean waiting = season == null && seconds() < 3f;
+            String status;
+            if (waiting) status = "Cargando temporada…";
+            else if (season == null) status = "El servidor no envió la temporada.";
+            else if (duoOnly) status = "Se necesita una party de dos para ver los resultados del dúo.";
+            else status = "Sin estadísticas para este formato.";
+            int statusHeight = Math.min(25, bottom - y);
+            if (statusHeight >= 12) {
+                UiKit.well(graphics, x, y, right, y + statusHeight, 5);
+                statusLine(graphics, center, y + (statusHeight - 9) / 2, right - x - 12, status, waiting);
+            }
             return;
         }
+        if (displayedSeasonModes != modes) {
+            displayedSeasonModes = modes;
+            seasonRevealedAt = System.nanoTime();
+        }
+        float seasonAge = (System.nanoTime() - seasonRevealedAt) / 1_000_000_000f;
         int columns = columns();
         int rows = modeRows();
         int tileWidth = (right - x - (columns - 1) * 8) / columns;
@@ -545,7 +741,7 @@ final class ProfileScreen extends DuelPanel {
             int left = x + (index % columns) * (tileWidth + 8);
             int top = y + (index / columns) * (tileHeight + 8);
             if (modes.get(mode.command()) instanceof JsonObject stats) {
-                renderSeasonMode(graphics, mode, stats, left, top, tileWidth, tileHeight, index);
+                renderSeasonMode(graphics, mode, stats, left, top, tileWidth, tileHeight, index, seasonAge);
             } else {
                 UiKit.well(graphics, left, top, left + tileWidth, top + tileHeight, 5);
                 UiKit.fittedText(graphics, font, mode.name() + " · Sin datos", left + 8,
@@ -563,12 +759,12 @@ final class ProfileScreen extends DuelPanel {
     private static final int WIN = 0xFF9FD5AC;
     private static final int LOSS = 0xFFE3A29D;
 
-    private void renderSeasonMode(GuiGraphics graphics, Mode mode, JsonObject stats, int x, int y, int width, int height, int order) {
+    private void renderSeasonMode(GuiGraphicsExtractor graphics, Mode mode, JsonObject stats, int x, int y, int width, int height, int order, float seasonAge) {
         int wins = stats.get("wins").getAsInt();
         int losses = stats.get("losses").getAsInt();
         int draws = stats.get("draws").getAsInt();
         long total = (long) wins + losses + draws;
-        float grow = growth(order);
+        float grow = UiKit.motion(minecraft) <= 0f ? 1f : UiKit.ease((seasonAge - order * .07f) / .55f);
         UiKit.framed(graphics, x, y, x + width, y + height, 5, UiKit.mix(UiKit.WELL_EDGE, mode.accent(), .28f),
                 UiKit.mix(UiKit.WELL, mode.accent(), .06f), UiKit.PANEL_SHADE);
         boolean ring = total > 0 && width >= 110 && height >= 30;
@@ -598,7 +794,7 @@ final class ProfileScreen extends DuelPanel {
             int rateWidth = UiKit.width(font, rate);
             if (nameWidth - rateWidth >= 25) {
                 nameWidth -= rateWidth + 5;
-                graphics.drawString(font, UiKit.text(rate), x + width - 8 - rateWidth, y + 3, WIN, false);
+                graphics.text(font, UiKit.text(rate), x + width - 8 - rateWidth, y + 3, WIN, false);
             }
         }
         UiKit.fittedText(graphics, font, mode.name(), x + 8, y + 3, nameWidth, UiKit.mix(UiKit.TEXT_DARK, mode.accent(), .35f), false);
@@ -627,7 +823,7 @@ final class ProfileScreen extends DuelPanel {
         UiKit.round(graphics, winEnd, barY, lossEnd, barY + 2, 1, LOSS);
     }
 
-    private void renderIdentity(GuiGraphics graphics, int x, int y, int right, int height) {
+    private void renderIdentity(GuiGraphicsExtractor graphics, int x, int y, int right, int height) {
         JsonObject bestRank = null;
         Mode bestMode = null;
         int bestElo = -1;
@@ -649,7 +845,7 @@ final class ProfileScreen extends DuelPanel {
         if (player != null) {
             UiKit.glow(graphics, x + 19, y + 17, 24f, UiKit.alpha(accent, .25f));
             UiKit.round(graphics, x + 5, y + 3, x + 33, y + 31, 4, accent);
-            PlayerFaceRenderer.draw(graphics, player.getSkin(), x + 7, y + 5, 24);
+            PlayerFaceExtractor.extractRenderState(graphics, player.getSkin(), x + 7, y + 5, 24);
         }
         if (UiKit.motion(minecraft) > 0f) {
             float sweep = (seconds() * .3f) % 1.6f - .3f;
@@ -695,7 +891,7 @@ final class ProfileScreen extends DuelPanel {
         }
     }
 
-    private void renderProgress(GuiGraphics graphics, Mode mode, int x, int y, int right, int tile) {
+    private void renderProgress(GuiGraphicsExtractor graphics, Mode mode, int x, int y, int right, int tile) {
         if (!(Session.ratings.get(mode.command()) instanceof JsonObject stats) || !stats.has("games")
                 || !stats.has("calibrated") || right <= x) return;
         boolean calibrated = stats.get("calibrated").getAsBoolean();
@@ -760,14 +956,24 @@ final class ProfileScreen extends DuelPanel {
         }
     }
 
-    private void renderHistory(GuiGraphics graphics, int x, int y, int right, int bottom) {
-        if (Session.historyRows == null || Session.historyRows.isEmpty()) {
-            String label = Session.historyRows == null ? historyTimedOut() ? "El servidor no envió el historial." : "Cargando historial…"
-                    : "Aún no hay partidas registradas.";
-            if (Session.historyRows == null && !historyTimedOut()) {
-                skeleton(graphics, x, y, right, HISTORY_CARD_HEIGHT, HISTORY_GAP, Math.max(2, rowsPerHistoryPage()));
-            } else {
-                statusLine(graphics, (x + right) / 2, y + 9, right - x, label, false);
+    private void renderHistory(GuiGraphicsExtractor graphics, int x, int y, int right, int bottom) {
+        List<HistoryRow> rows = Session.historyRows;
+        if (displayedHistory != rows) {
+            displayedHistory = rows;
+            historyRevealedAt = System.nanoTime();
+        }
+        if (rows == null || rows.isEmpty()) {
+            boolean waiting = Session.historyRows == null && !historyTimedOut();
+            String label = waiting ? "Cargando historial…" : Session.historyRows == null
+                    ? "El servidor no envió el historial." : "Aún no hay partidas registradas.";
+            int statusHeight = Math.min(25, bottom - y);
+            if (statusHeight < 12) return;
+            UiKit.well(graphics, x, y, right, y + statusHeight, 5);
+            statusLine(graphics, (x + right) / 2, y + (statusHeight - 9) / 2, right - x - 12, label, waiting);
+            if (waiting) {
+                int listY = y + statusHeight + HISTORY_GAP;
+                int placeholders = Math.min(3, (bottom - listY + HISTORY_GAP) / (HISTORY_CARD_HEIGHT + HISTORY_GAP));
+                if (placeholders > 0) skeleton(graphics, x, listY, right, HISTORY_CARD_HEIGHT, HISTORY_GAP, placeholders);
             }
             return;
         }
@@ -777,17 +983,22 @@ final class ProfileScreen extends DuelPanel {
         }
         int perPage = rowsPerHistoryPage();
         int first = page * perPage;
-        for (int i = first; i < Math.min(Session.historyRows.size(), first + perPage); i++) {
+        float age = (System.nanoTime() - historyRevealedAt) / 1_000_000_000f;
+        float motion = UiKit.motion(minecraft);
+        for (int i = first; i < Math.min(rows.size(), first + perPage); i++) {
             if (y + HISTORY_CARD_HEIGHT > bottom) break;
+            int index = i - first;
+            float arrival = motion * (1f - UiKit.ease((age - index * .025f) / .24f));
+            float slide = .33f * rowSlide(index) * (1f - arrival) + 6f * arrival;
             graphics.pose().pushMatrix();
-            graphics.pose().translate(rowSlide(i - first), 0);
-            renderHistoryRow(graphics, Session.historyRows.get(i), x, y, right);
+            graphics.pose().translate(slide, 0);
+            renderHistoryRow(graphics, rows.get(i), x, y, right);
             graphics.pose().popMatrix();
             y += HISTORY_CARD_HEIGHT + HISTORY_GAP;
         }
     }
 
-    private void renderHistoryRow(GuiGraphics graphics, HistoryRow row, int x, int y, int right) {
+    private void renderHistoryRow(GuiGraphicsExtractor graphics, HistoryRow row, int x, int y, int right) {
         int width = right - x;
         int color = switch (row.outcome()) {
             case "Victoria" -> 0xFF9FD5AC;
@@ -814,15 +1025,22 @@ final class ProfileScreen extends DuelPanel {
                 UiKit.mix(UiKit.WELL, color, .13f), UiKit.PANEL_SHADE);
         UiKit.fittedText(graphics, font, row.outcome(), textLeft + badge / 2, y + 16, badge - 6, color, true);
         String format = row.teams() ? " · 2 contra 2" : row.ranked() ? " · Ranked" : " · Unranked";
-        String detail = row.mode() + format + " · " + Math.max(0, row.seconds()) + " s";
         int detailX = textLeft + badge + 6;
-        UiKit.fittedText(graphics, font, detail, detailX, y + 16, textRight - detailX, UiKit.TEXT_MUTED, false);
+        int detailWidth = textRight - detailX;
+        String modeAndFormat = row.mode() + format;
+        String detail = modeAndFormat + " · " + Math.max(0, row.seconds()) + " s";
+        if (UiKit.width(font, detail) > detailWidth) detail = modeAndFormat;
+        if (UiKit.width(font, detail) > detailWidth) detail = row.mode();
+        UiKit.fittedText(graphics, font, detail, detailX, y + 16, detailWidth, UiKit.TEXT_MUTED, false);
 
         int nameRight = textRight;
         if (row.eloDelta() != null) {
             int delta = row.eloDelta();
-            String label = (delta > 0 ? "+" : "") + delta + " Elo";
-            int labelWidth = Math.min(usable / 2, UiKit.width(font, label));
+            String signedDelta = (delta > 0 ? "+" : "") + delta;
+            String label = signedDelta + " Elo";
+            int budget = usable / 2;
+            if (UiKit.width(font, label) > budget) label = signedDelta;
+            int labelWidth = Math.min(budget, UiKit.width(font, label));
             int labelX = textRight - labelWidth;
             int eloColor = delta > 0 ? 0xFF9FD5AC : delta < 0 ? 0xFFE3A29D : UiKit.TEXT_MUTED;
             UiKit.fittedText(graphics, font, label, labelX, y + 4, labelWidth, eloColor, false);

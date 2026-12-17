@@ -4,7 +4,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Random;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.model.HumanoidModel;
 import net.minecraft.client.renderer.entity.EntityRenderer;
 import net.minecraft.client.renderer.entity.state.ArmedEntityRenderState;
@@ -18,6 +18,7 @@ import net.minecraft.world.entity.Pose;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.component.ChargedProjectiles;
+import net.pvpduelos.client.ClientSettings;
 import org.joml.Quaternionf;
 import org.joml.Vector2f;
 import org.joml.Vector3f;
@@ -28,15 +29,20 @@ import org.joml.Vector3f;
  */
 public final class SkinStage {
     /** Pose del personaje en el escenario. */
-    public enum Stance { IDLE, MACE, SPEAR, AXE, SWORD, UHC, CRYSTAL, WAVE, CHEER, CLAP, BOW, GUARD, BANNER, TROPHY, CHEST, NOD }
+    public enum Stance {
+        IDLE, MACE, SPEAR, AXE, SWORD, UHC, CRYSTAL, AIM, BLOCK, DRINK, CART, SHOVE, CAST,
+        WAVE, CHEER, CLAP, BOW, GUARD, BANNER, TROPHY, CHEST, NOD
+    }
 
     private float yaw;
     private float velocity;
     private boolean pressed;
     private boolean dragged;
     private double pressX;
+    private double pressY;
     private double lastX;
     private long lastMove;
+    private long manualTurnAt;
     private long lastFrame = System.nanoTime();
     private long idleSince = System.nanoTime();
 
@@ -53,22 +59,47 @@ public final class SkinStage {
         };
     }
 
+    public static Stance stanceForMode(String modeCommand, String label) {
+        String mode = label == null ? "" : label.toLowerCase(java.util.Locale.ROOT);
+        if (mode.contains("xbow") || mode.contains("bow") || mode.contains("gatling")) return Stance.AIM;
+        if (mode.contains("spear") || mode.contains("trident")) return Stance.SPEAR;
+        if (mode.contains("mace")) return Stance.MACE;
+        if (mode.contains("crystal")) return Stance.CRYSTAL;
+        if (mode.contains("cart") || mode.contains("rocket")) return Stance.CART;
+        if (mode.contains("shieldless")) return Stance.SWORD;
+        if (mode.contains("shield") || mode.contains("tank")) return Stance.BLOCK;
+        if (mode.contains("pot") || mode.contains("debuff") || mode.contains("speed") || mode.contains("gapple")) return Stance.DRINK;
+        if (mode.contains("sumo") || mode.contains("box") || mode.contains("onetap")) return Stance.SHOVE;
+        if (mode.contains("mlg") || mode.contains("ogvanilla") || mode.contains("totembreaker")) return Stance.CAST;
+        Stance base = stanceFor(modeCommand);
+        return base == Stance.IDLE ? Stance.GUARD : base;
+    }
+
     /** Pulsación dentro del escenario: empieza un posible arrastre. */
     public boolean press(double x, double y, int x1, int y1, int x2, int y2) {
         if (x < x1 || x >= x2 || y < y1 || y >= y2) return false;
         pressed = true;
         dragged = false;
         pressX = lastX = x;
+        pressY = y;
         lastMove = System.nanoTime();
         velocity = 0f;
         return true;
     }
 
-    public void drag(double x) {
+    public void drag(double x, double y) {
         if (!pressed) return;
         long now = System.nanoTime();
         float dx = (float) (x - lastX);
-        if (Math.abs(x - pressX) > 3) dragged = true;
+        double fromStartX = x - pressX;
+        double fromStartY = y - pressY;
+        if (!dragged && fromStartX * fromStartX + fromStartY * fromStartY <= 9) {
+            lastX = x;
+            lastMove = now;
+            return;
+        }
+        if (!dragged) manualTurnAt = now;
+        dragged = true;
         yaw += dx * 1.7f;
         float dt = Math.max(.004f, (now - lastMove) / 1_000_000_000f);
         velocity = Math.clamp(dx * 1.7f / dt, -900f, 900f);
@@ -81,8 +112,22 @@ public final class SkinStage {
         if (!pressed) return false;
         pressed = false;
         idleSince = System.nanoTime();
-        if (System.nanoTime() - lastMove > 80_000_000L) velocity = 0f;
+        float pause = (idleSince - lastMove) / 1_000_000_000f;
+        float momentum = 1f - UiKit.ease((pause - .025f) / .095f);
+        velocity = dragged ? velocity * momentum : 0f;
         return !dragged;
+    }
+
+    public void cancelPointer() {
+        if (!pressed) return;
+        pressed = false;
+        dragged = false;
+        velocity = 0f;
+        idleSince = System.nanoTime();
+    }
+
+    public boolean pressed() {
+        return pressed;
     }
 
     public boolean dragging() {
@@ -101,8 +146,6 @@ public final class SkinStage {
         float dx;
         public float dy;
         private float extraYaw;
-        private float walkPos;
-        private float walkSpeed;
         float motion;
         float load;
         float strike;
@@ -127,14 +170,45 @@ public final class SkinStage {
     private int actEvents;
     private float nextTrailParticle;
     private final Act frame = new Act();
+    private final UiParticles gestureParticles = new UiParticles();
+    private boolean blendingTransform;
+    private float previousX;
+    private float previousY;
+    private float previousTurn;
+
+    private int reactionPlayer;
+    private Stance reactionEntry;
+    private boolean reactionFocused;
+
+    /** Una reacción por retrato y otra al volver a señalarlo, sin interrumpir un gesto activo. */
+    public Act react(Portrait portrait, Stance entry, Stance hover, boolean focused, float motion) {
+        if (reactionPlayer != portrait.getId() || reactionEntry != entry) {
+            reactionPlayer = portrait.getId();
+            reactionEntry = entry;
+            perform(entry, motion);
+        } else if (focused && !reactionFocused && !pressed && act(motion) == null) {
+            perform(hover, motion);
+        }
+        reactionFocused = focused;
+        return act(motion);
+    }
 
     public void perform(Stance stance, float motion) {
-        if (motion <= 0f || stance == Stance.IDLE) {
+        if (motion <= 0f || ClientSettings.poseStyle() == ClientSettings.PoseStyle.STILL || stance == Stance.IDLE) {
             act = null;
+            blendingTransform = false;
             return;
+        }
+        Act previous = act(motion);
+        blendingTransform = previous != null;
+        if (blendingTransform) {
+            previousX = previous.dx;
+            previousY = previous.dy;
+            previousTurn = previous.extraYaw;
         }
         act = stance;
         actStart = System.nanoTime();
+        manualTurnAt = dragging() ? actStart : 0L;
         actEvents = 0;
         nextTrailParticle = 0f;
         velocity = 0f;
@@ -153,6 +227,7 @@ public final class SkinStage {
             case WAVE, CHEER, CLAP, BOW -> 1.20f;
             case GUARD, BANNER, TROPHY, CHEST -> .90f;
             case NOD -> .90f;
+            case AIM, BLOCK, DRINK, CART, SHOVE, CAST -> 1.12f;
             default -> 0f;
         };
     }
@@ -179,8 +254,9 @@ public final class SkinStage {
 
     public Act act(float motion) {
         if (act == null) return null;
-        float t = (System.nanoTime() - actStart) / 1_000_000_000f;
-        if (motion <= 0f || t >= duration(act)) {
+        float tempo = ClientSettings.poseStyle().tempo;
+        float t = (System.nanoTime() - actStart) / 1_000_000_000f * tempo;
+        if (motion <= 0f || tempo <= 0f || t >= duration(act)) {
             act = null;
             return null;
         }
@@ -188,76 +264,136 @@ public final class SkinStage {
         f.startedAt = actStart;
         f.t = t;
         f.motion = motion;
-        f.dx = f.dy = f.extraYaw = f.walkPos = f.walkSpeed = 0f;
+        f.dx = f.dy = f.extraYaw = 0f;
         f.load = f.strike = f.brace = f.recover = 0f;
         switch (act) {
             case MACE -> {
-                float fall = Math.min(1f, t / MACE_IMPACT);
-                f.load = 1f - smooth(t, .34f, MACE_IMPACT + .01f);
+                f.load = smooth(t, 0f, .25f) * (1f - smooth(t, .37f, MACE_IMPACT));
                 f.strike = impulse(t, .34f, MACE_IMPACT, .76f);
                 f.brace = impulse(t, .45f, .57f, .94f);
-                f.dy = -3.4f * (1f - fall * fall) + .11f * f.brace;
-                f.extraYaw = -24f * f.load + 13f * f.strike;
+                f.recover = impulse(t, .58f, .78f, 1.12f);
+                f.dy = .09f * impulse(t, 0f, .10f, .20f) - .47f * impulse(t, .12f, .32f, MACE_IMPACT)
+                        + .095f * f.brace - .022f * f.recover;
+                f.dx = -.11f * f.load + .095f * f.strike;
+                f.extraYaw = -26f * f.load + 21f * f.strike - 7f * f.recover;
             }
             case SPEAR -> {
-                float entry = Math.clamp(t / SPEAR_STEP, 0f, 1f);
                 f.load = impulse(t, 0f, .20f, SPEAR_HIT);
                 f.strike = impulse(t, .23f, SPEAR_HIT, .68f);
                 f.brace = impulse(t, .37f, .49f, .77f);
-                f.dx = -3.6f + 3.86f * entry * entry * (2f - entry);
-                f.dx -= .26f * smooth(t, SPEAR_STEP, .94f);
-                f.extraYaw = -66f * (1f - smooth(t, .37f, .94f));
-                f.walkPos = t * 19f;
-                f.walkSpeed = smooth(t, 0f, .08f) * (1f - smooth(t, .36f, .58f));
+                f.recover = impulse(t, .54f, .72f, 1.01f);
+                f.dx = -.26f * f.load + .24f * impulse(t, .22f, SPEAR_STEP, .76f) - .05f * f.recover;
+                f.dy = .055f * f.load - .085f * impulse(t, .23f, .32f, SPEAR_STEP) + .055f * f.brace;
+                f.extraYaw = -34f * f.load - 49f * f.strike + 9f * f.recover;
             }
             case AXE -> {
                 f.brace = smooth(t, 0f, AXE_BLOCK) * (1f - smooth(t, .30f, .49f));
                 f.load = impulse(t, .23f, .42f, AXE_HIT);
                 f.strike = impulse(t, .43f, AXE_HIT, .91f);
-                f.dx = -.20f * f.brace + .21f * f.strike;
-                f.extraYaw = -15f * f.load + 25f * f.strike;
+                f.recover = impulse(t, .64f, .83f, 1.09f);
+                f.dx = -.15f * f.brace - .09f * f.load + .19f * f.strike;
+                f.dy = .06f * f.brace - .04f * f.load + .07f * f.strike;
+                f.extraYaw = -12f * f.brace - 24f * f.load + 27f * f.strike - 8f * f.recover;
             }
             case SWORD -> {
                 f.load = impulse(t, 0f, .10f, SWORD_FIRST);
                 f.strike = impulse(t, .11f, SWORD_FIRST, .36f);
                 f.recover = impulse(t, .33f, SWORD_SECOND, .78f);
-                f.dx = .22f * f.strike - .18f * f.recover;
-                f.extraYaw = -18f * f.load + 27f * f.strike - 26f * f.recover;
+                f.brace = impulse(t, .54f, .69f, .94f);
+                f.dx = -.10f * f.load + .20f * f.strike - .18f * f.recover + .045f * f.brace;
+                f.dy = .055f * f.load - .035f * f.strike + .055f * f.recover;
+                f.extraYaw = -21f * f.load + 32f * f.strike - 31f * f.recover + 9f * f.brace;
             }
             case UHC -> {
-                float fall = Math.min(1f, t / UHC_LAND);
                 f.load = impulse(t, .22f, .48f, UHC_LAND);
                 f.strike = impulse(t, .47f, UHC_LAND, .79f);
                 f.brace = impulse(t, .56f, .69f, 1.04f);
                 f.recover = impulse(t, .81f, UHC_SCOOP, 1.19f);
-                f.dy = -3.6f * (1f - fall * fall) + .13f * f.brace;
-                f.extraYaw = 16f * (1f - fall) - 10f * f.recover;
+                f.dy = .065f * impulse(t, 0f, .12f, .20f) - .43f * impulse(t, .14f, .37f, UHC_LAND)
+                        + .09f * f.brace + .055f * f.recover;
+                f.dx = -.15f * f.load + .095f * f.recover;
+                f.extraYaw = 19f * f.load - 16f * f.strike + 14f * f.recover;
             }
             case CRYSTAL -> {
                 f.brace = impulse(t, PEARL_LAND - .04f, PEARL_LAND + .08f, PEARL_LAND + .38f);
                 f.load = smooth(t, DRAW - .1f, DRAW + .22f) * (1f - smooth(t, SHOT + .34f, IMPACT + .95f));
                 f.strike = impulse(t, SHOT, SHOT + .05f, SHOT + .31f);
-                f.extraYaw = -14f * f.brace + 9f * f.strike;
-                f.dx = .20f * f.brace - .13f * f.strike;
-                f.dy = .10f * f.brace;
+                float windup = impulse(t, 0f, .16f, .31f);
+                float release = impulse(t, .16f, .31f, PEARL_LAND);
+                f.recover = impulse(t, SHOT + .18f, 2.31f, 2.85f);
+                f.extraYaw = -22f * windup + 28f * release - 16f * f.brace - 12f * f.load
+                        + 14f * f.strike + 11f * f.recover;
+                f.dx = -.12f * windup + .13f * release + .12f * f.brace - .11f * f.strike;
+                f.dy = -.19f * impulse(t, .36f, .51f, PEARL_LAND) + .085f * f.brace;
             }
             case CHEER -> {
-                f.load = impulse(t, .08f, .32f, .92f);
-                f.dy = -.42f * impulse(t, .08f, .32f, .62f);
+                f.load = impulse(t, .12f, .36f, .67f);
+                f.recover = impulse(t, .65f, .84f, 1.20f);
+                f.brace = impulse(t, .55f, .66f, .80f);
+                f.dy = .085f * impulse(t, 0f, .12f, .22f) - .37f * impulse(t, .15f, .39f, .61f) + .08f * f.brace;
+                f.extraYaw = 16f * f.load - 14f * f.recover;
             }
-            case WAVE, CLAP, BOW -> f.load = impulse(t, 0f, .36f, 1.20f);
-            case GUARD, BANNER, TROPHY, CHEST -> f.load = impulse(t, 0f, .32f, .90f);
-            case NOD -> f.load = impulse(t, 0f, .18f, .90f);
+            case WAVE -> {
+                f.load = smooth(t, 0f, .28f) * (1f - smooth(t, .84f, 1.20f));
+                f.dx = -.075f * f.load;
+                f.extraYaw = (-13f + 5f * (float) Math.sin(21f * t)) * f.load;
+            }
+            case CLAP -> {
+                f.load = smooth(t, 0f, .17f) * (1f - smooth(t, .79f, 1.20f));
+                f.strike = impulse(t, .17f, .28f, .42f) + impulse(t, .42f, .53f, .68f) + impulse(t, .68f, .79f, .98f);
+                f.dy = .043f * f.strike;
+                f.extraYaw = -9f * f.load + 13f * smooth(t, .32f, .76f) * f.load;
+            }
+            case BOW -> {
+                f.load = smooth(t, .14f, .52f) * (1f - smooth(t, .71f, 1.12f));
+                f.dy = .07f * f.load;
+                f.extraYaw = 16f * f.load;
+            }
+            case GUARD, BANNER, TROPHY, CHEST, NOD -> {
+                f.load = impulse(t, 0f, .28f, .72f);
+                f.recover = impulse(t, .31f, .58f, .90f);
+                switch (act) {
+                    case GUARD -> {
+                        f.strike = impulse(t, .26f, .39f, .63f);
+                        f.extraYaw = -25f * f.load + 32f * f.strike;
+                        f.dx = -.09f * f.load + .14f * f.strike;
+                    }
+                    case BANNER -> f.extraYaw = -18f * f.load + 22f * impulse(t, .32f, .46f, .60f) - 9f * f.recover;
+                    case TROPHY -> { f.dy = -.06f * f.load; f.extraYaw = -19f * f.load + 8f * f.recover; }
+                    case CHEST -> { f.dy = .055f * f.load; f.extraYaw = 13f * f.load - 21f * f.recover; }
+                    case NOD -> f.dy = .034f * (impulse(t, .10f, .22f, .36f) + impulse(t, .36f, .49f, .67f));
+                    default -> {}
+                }
+            }
+            case AIM, BLOCK, DRINK, CART, SHOVE, CAST -> {
+                f.load = impulse(t, 0f, .31f, .70f);
+                f.strike = impulse(t, .31f, .48f, .89f);
+                f.brace = impulse(t, .45f, .63f, 1.10f);
+                switch (act) {
+                    case AIM -> { f.extraYaw = -25f * f.load - 8f * f.strike; f.dx = -.085f * f.brace; }
+                    case DRINK -> { f.dy = -.035f * f.strike; f.extraYaw = 14f * f.load - 7f * f.brace; }
+                    case CART -> { f.dx = .23f * f.strike; f.dy = .09f * f.strike; f.extraYaw = 21f * f.strike; }
+                    case SHOVE -> { f.dx = .26f * f.strike - .13f * f.load; f.extraYaw = -16f * f.load + 13f * f.strike; }
+                    case BLOCK -> { f.dx = -.16f * f.strike; f.dy = .07f * f.brace; f.extraYaw = 21f * f.load; }
+                    case CAST -> { f.extraYaw = -23f * f.load + 28f * f.strike; f.dx = .16f * f.strike; }
+                    default -> {}
+                }
+            }
             default -> {}
         }
-        if (act == Stance.CRYSTAL && t < PEARL_LAND) {
-            f.dy = -30f;
-        } else {
-            f.dy *= motion;
-        }
+        f.dy *= motion;
         f.dx *= motion;
         f.extraYaw *= motion;
-        f.walkSpeed *= motion;
+        if (blendingTransform && t < .21f) {
+            float weight = UiKit.settle(t / .21f);
+            f.dx = previousX + (f.dx - previousX) * weight;
+            f.dy = previousY + (f.dy - previousY) * weight;
+            f.extraYaw = previousTurn + (f.extraYaw - previousTurn) * weight;
+        }
+        if (manualTurnAt != 0L) {
+            float manualAge = (System.nanoTime() - manualTurnAt) / 120_000_000f;
+            f.extraYaw *= 1f - UiKit.ease(manualAge);
+        }
         return f;
     }
 
@@ -274,7 +410,7 @@ public final class SkinStage {
 
     static {
         LOADED_CROSSBOW.set(DataComponents.CHARGED_PROJECTILES,
-                ChargedProjectiles.of(new ItemStack(Items.ARROW)));
+                ChargedProjectiles.of(new net.minecraft.world.item.ItemStackTemplate(Items.ARROW)));
     }
 
     private int boundsX1;
@@ -313,7 +449,7 @@ public final class SkinStage {
     }
 
     /** Lente rota: rayos desde el impacto, anillos quebrados, brillo del cristal y la flecha clavada. */
-    private void renderCracks(GuiGraphics g, float ix, float iy, float px, float since, float fade) {
+    private void renderCracks(GuiGraphicsExtractor g, float ix, float iy, float px, float since, float fade) {
         if (boundsX2 - boundsX1 < 20) return;
         float grow = ease(since / .09f);
         float reach = (float) Math.hypot(boundsX2 - boundsX1, boundsY2 - boundsY1) * .75f;
@@ -346,33 +482,35 @@ public final class SkinStage {
     }
 
     /** Objeto vanilla dibujado centrado en (x, y) con {@code size} píxeles de lado. */
-    private static void item(GuiGraphics g, ItemStack stack, float x, float y, float size, float spin) {
+    private static void item(GuiGraphicsExtractor g, ItemStack stack, float x, float y, float size, float spin) {
         g.pose().pushMatrix();
         g.pose().translate(x, y);
         if (spin != 0f) g.pose().rotate(spin);
         g.pose().scale(size / 16f, size / 16f);
-        g.renderItem(stack, -8, -8);
+        g.item(stack, -8, -8);
         g.pose().popMatrix();
     }
 
     /** Ballesta que usa el jugador en la entrada de Crystal (cargada hasta el disparo). */
     private ItemStack crystalHeld(float t) {
+        if (t < .31f) return PEARL;
         if (t < PEARL_LAND + .3f || t > IMPACT + 1.0f) return null;
         return t < SHOT ? LOADED_CROSSBOW : CROSSBOW;
     }
 
-    /** Perla que cae, llegada con partículas de portal, disparo, flecha hacia la cámara y lente rota. */
-    private void crystalEffects(GuiGraphics g, float cx, float feet, float px, int accent, float motion, float t, boolean front) {
-        UiParticles fx = UiParticles.SHARED;
+    /** La perla sale de la mano en la suelta y aterriza al mismo tiempo que la skin. */
+    private void crystalEffects(GuiGraphicsExtractor g, float cx, float feet, float px, int accent, float motion, float t, boolean front) {
+        UiParticles fx = gestureParticles;
         float chest = feet - px * 1.35f;
         if (front) impactLight(g, cx + px * .2f, chest, px, 0xFFFFDEAD, t - SHOT, .19f, motion);
+        if (t < .31f) return;
         if (fire(1)) UiSound.stage(SoundEvents.ENDER_PEARL_THROW, 1f, .5f);
         if (t < PEARL_LAND) {
             if (!front) groundShadow(g, cx, feet, px, t / PEARL_LAND);
             if (front) {
-                float p = t / PEARL_LAND;
-                float y = feet - px * 4.2f + px * 4.0f * p * p;
-                float x = cx + px * .6f * (1f - p);
+                float p = (t - .31f) / (PEARL_LAND - .31f);
+                float y = feet - px * (1.34f - 1.18f * p + 3.5f * p * (1f - p));
+                float x = cx + px * (.53f * (1f - p) + .28f * (float) Math.sin(Math.PI * p));
                 UiKit.glow(g, x, y, px * .55f, UiKit.alpha(0xFF9B4DFF, .45f));
                 item(g, PEARL, x, y, px * .42f, t * 9f);
                 if (trailParticle(t, .045f)) fx.emit(UiParticles.Kind.PORTAL, x, y, 0xFFB57BFF, 2, px * .25f, motion);
@@ -381,8 +519,8 @@ public final class SkinStage {
         }
         if (fire(2)) {
             UiSound.stage(SoundEvents.PLAYER_TELEPORT, 1f, .5f);
-            fx.emit(UiParticles.Kind.PORTAL, cx, feet - px * .9f, 0xFF9B4DFF, 46, px * .95f, motion);
-            fx.emit(UiParticles.Kind.DUST, cx, feet - 1, 0xFF4A3D5C, 14, px * .35f, motion);
+            fx.emit(UiParticles.Kind.PORTAL, cx, feet - px * .9f, 0xFF9B4DFF, 19, px * .95f, motion);
+            fx.emit(UiParticles.Kind.DUST, cx, feet - 1, 0xFF4A3D5C, 7, px * .35f, motion);
         }
         float landed = t - PEARL_LAND;
         if (front && landed < .35f) {
@@ -426,7 +564,7 @@ public final class SkinStage {
         return true;
     }
 
-    private static void impactLight(GuiGraphics g, float x, float y, float size, int color, float age,
+    private static void impactLight(GuiGraphicsExtractor g, float x, float y, float size, int color, float age,
             float duration, float motion) {
         if (age < 0f || age >= duration) return;
         float peak = Math.min(1f, age / .035f);
@@ -444,25 +582,38 @@ public final class SkinStage {
      * Efectos 2D de la entrada (sonidos, ondas, estelas, agua). {@code front} = false dibuja lo que va detrás del
      * personaje (suelo), true lo de delante. {@code px} son píxeles por bloque (la escala del escenario).
      */
-    public void renderEffects(GuiGraphics g, float cx, float feet, float px, int accent, float motion, boolean front, Act f) {
+    public void renderEffects(GuiGraphicsExtractor g, float cx, float feet, float px, int accent, float motion, boolean front, Act f) {
+        boolean framed = boundsX2 > boundsX1 && boundsY2 > boundsY1;
+        if (framed) g.enableScissor(boundsX1, boundsY1, boundsX2, boundsY2);
+        try {
+            if (!front) gestureParticles.tick(motion);
+            drawGesture(g, cx, feet, px, accent, motion, front, f);
+            if (front) gestureParticles.renderSparks(g);
+        } finally {
+            if (framed) g.disableScissor();
+        }
+    }
+
+    private void drawGesture(GuiGraphicsExtractor g, float cx, float feet, float px, int accent,
+                             float motion, boolean front, Act f) {
         if (f == null || motion <= 0f) return;
         float t = f.t;
-        UiParticles fx = UiParticles.SHARED;
+        UiParticles fx = gestureParticles;
         float bodyX = cx + f.dx * px;
         float bodyFeet = feet + f.dy * px;
         switch (act) {
             case MACE -> {
                 if (t < MACE_IMPACT) {
-                    if (front) fallStreaks(g, bodyX, bodyFeet, px, accent, t / MACE_IMPACT);
-                    if (!front) groundShadow(g, cx, feet, px, 1f - (-f.dy / 3.4f));
+                    if (front && f.dy < -.18f) fallStreaks(g, bodyX, bodyFeet, px, accent, t / MACE_IMPACT);
+                    if (!front) groundShadow(g, cx, feet, px, Math.clamp(1f + f.dy / .47f, 0f, 1f));
                 } else {
                     float since = t - MACE_IMPACT;
                     if (fire(1)) {
                         UiSound.stage(SoundEvents.MACE_SMASH_GROUND_HEAVY, 1f, .55f);
-                        fx.emit(UiParticles.Kind.DUST, cx, feet - 1, 0xFF8A7A66, 34, px * .5f, motion);
-                        fx.emit(UiParticles.Kind.DUST, cx, feet - 1, 0xFF6B6A6E, 16, px * .4f, motion);
-                        fx.emit(UiParticles.Kind.SMOKE, cx, feet - px * .2f, 0xFFB8AE9E, 8, px * .45f, motion);
-                        fx.emit(UiParticles.Kind.SPARK, cx, feet - px * .3f, UiKit.mix(accent, 0xFFFFFFFF, .4f), 8, px * .5f, motion);
+                        fx.emit(UiParticles.Kind.DUST, cx, feet - 1, 0xFF8A7A66, 15, px * .5f, motion);
+                        fx.emit(UiParticles.Kind.SMOKE, cx, feet - px * .2f, 0xFFB8AE9E, 4, px * .45f, motion);
+                        fx.fan(cx, feet - px * .22f, UiKit.mix(accent, 0xFFFFFFFF, .4f),
+                                7, -(float) Math.PI / 2f, 1.8f, px * 2.9f, motion);
                     }
                     if (!front) shockwave(g, cx, feet, px, accent, since / .55f);
                     else impactLight(g, cx, feet - px * .18f, px * 1.45f, accent, since, .26f, motion);
@@ -500,15 +651,15 @@ public final class SkinStage {
             }
             case UHC -> {
                 if (t < UHC_LAND) {
-                    if (front) fallStreaks(g, bodyX, bodyFeet, px, 0xFF7FC8FF, t / UHC_LAND);
-                    if (!front) groundShadow(g, cx, feet, px, 1f - (-f.dy / 3.6f));
+                    if (front && t > .37f) fallStreaks(g, bodyX, bodyFeet, px, 0xFF7FC8FF, t / UHC_LAND);
+                    if (!front) groundShadow(g, cx, feet, px, Math.clamp(1f + f.dy / .43f, 0f, 1f));
                 } else {
                     float since = t - UHC_LAND;
                     if (fire(1)) {
                         UiSound.stage(SoundEvents.BUCKET_EMPTY, 1f, .6f);
                         UiSound.stage(SoundEvents.GENERIC_SPLASH, 1.2f, .35f);
-                        fx.emit(UiParticles.Kind.DROP, cx, feet - 2, 0xFF5AB4FF, 40, px * .5f, motion);
-                        fx.emit(UiParticles.Kind.DROP, cx, feet - 2, 0xFF9FD8FF, 18, px * .3f, motion);
+                        fx.emit(UiParticles.Kind.DROP, cx, feet - 2, 0xFF5AB4FF, 14, px * .5f, motion);
+                        fx.emit(UiParticles.Kind.DROP, cx, feet - 2, 0xFF9FD8FF, 6, px * .3f, motion);
                     }
                     if (t >= UHC_SCOOP && fire(2)) {
                         UiSound.stage(SoundEvents.BUCKET_FILL, 1f, .45f);
@@ -551,25 +702,41 @@ public final class SkinStage {
                 if (front && t >= SWORD_SECOND && t < SWORD_SECOND + .28f)
                     slash(g, bodyX, feet - px, px, accent, (t - SWORD_SECOND) / .28f, true);
             }
+            case AIM, BLOCK, DRINK, CART, SHOVE, CAST -> {
+                if (!front) break;
+                var kind = switch (act) {
+                    case DRINK -> UiParticles.Kind.DROP;
+                    case CART, SHOVE -> UiParticles.Kind.DUST;
+                    case BLOCK -> UiParticles.Kind.SHARD;
+                    default -> UiParticles.Kind.SPARK;
+                };
+                boolean grounded = act == Stance.CART || act == Stance.SHOVE;
+                float x = bodyX + px * (grounded ? .25f : .47f);
+                float y = bodyFeet - px * (grounded ? .10f : act == Stance.DRINK ? 1.6f : 1.15f);
+                if (t >= .48f && fire(1)) fx.emit(kind, x, y, accent, 9, px * .30f, motion);
+                impactLight(g, x, y, px * .52f, accent, t - .48f, .18f, motion);
+            }
             default -> {}
         }
     }
 
     /** Estelas verticales de caída alrededor del cuerpo. */
-    private static void fallStreaks(GuiGraphics g, float x, float feet, float px, int color, float progress) {
+    private static void fallStreaks(GuiGraphicsExtractor g, float x, float feet, float px, int color, float progress) {
+        if (!ClientSettings.particles()) return;
         float strength = .3f + .7f * progress;
-        for (int i = 0; i < 7; i++) {
+        int count = ClientSettings.quality() == ClientSettings.Quality.LOW ? 3 : 5;
+        for (int i = 0; i < count; i++) {
             float offset = ((i * 37) % 11 - 5) / 5f;
             float sx = x + offset * px * .75f;
             float length = px * (.9f + ((i * 13) % 5) * .25f) * strength;
             float top = feet - px * 2.1f - length + ((i * 29) % 7) * px * .08f;
-            g.fillGradient(Math.round(sx), Math.round(top), Math.round(sx) + 1, Math.round(top + length),
-                    0, UiKit.alpha(UiKit.mix(color, 0xFFFFFFFF, .4f), .55f * strength));
+            UiParticles.streak(g, sx, top + length, offset * 14f, length * 22f, Math.max(2f, length),
+                    UiKit.mix(color, 0xFFE7E3DA, .35f), .45f * strength);
         }
     }
 
     /** Sombra en el suelo que crece al acercarse la caída. */
-    private static void groundShadow(GuiGraphics g, float cx, float feet, float px, float closeness) {
+    private static void groundShadow(GuiGraphicsExtractor g, float cx, float feet, float px, float closeness) {
         g.pose().pushMatrix();
         g.pose().translate(cx, feet);
         g.pose().scale(1f, .3f);
@@ -578,7 +745,7 @@ public final class SkinStage {
     }
 
     /** Onda expansiva y grietas del golpe del mazo. */
-    private static void shockwave(GuiGraphics g, float cx, float feet, float px, int accent, float p) {
+    private static void shockwave(GuiGraphicsExtractor g, float cx, float feet, float px, int accent, float p) {
         if (p >= 1f) return;
         float e = ease(p);
         g.pose().pushMatrix();
@@ -596,7 +763,7 @@ public final class SkinStage {
     }
 
     /** Charco y salpicadura del water drop. */
-    private static void water(GuiGraphics g, float cx, float feet, float px, float since, boolean front) {
+    private static void water(GuiGraphicsExtractor g, float cx, float feet, float px, float since, boolean front) {
         float spread = ease(since / .35f);
         float fade = since < .3f ? 1f : Math.max(0f, 1f - (since - .3f) / .5f);
         if (fade <= 0f) return;
@@ -623,7 +790,7 @@ public final class SkinStage {
     }
 
     /** Estelas horizontales de velocidad por detrás de la embestida. */
-    private static void speedLines(GuiGraphics g, float x, float y, float px, int accent, float strength, float t) {
+    private static void speedLines(GuiGraphicsExtractor g, float x, float y, float px, int accent, float strength, float t) {
         if (strength <= 0f) return;
         for (int i = 0; i < 8; i++) {
             float row = y + (((i * 31) % 9) - 4) * px * .22f;
@@ -635,7 +802,7 @@ public final class SkinStage {
     }
 
     /** Arco del tajo (barrido de espada o golpe de hacha). */
-    private static void slash(GuiGraphics g, float x, float y, float px, int accent, float p, boolean backhand) {
+    private static void slash(GuiGraphicsExtractor g, float x, float y, float px, int accent, float p, boolean backhand) {
         if (p <= 0f || p >= 1f) return;
         float e = ease(p);
         float head = backhand ? .15f + .5f * e : .85f - .5f * e;
@@ -658,12 +825,18 @@ public final class SkinStage {
 
     /** Avanza la inercia y, tras un rato quieto, devuelve la skin al frente. Devuelve el giro actual en grados. */
     public float update(float motion) {
+        if (ClientSettings.poseStyle() == ClientSettings.PoseStyle.STILL) motion = 0f;
         long now = System.nanoTime();
-        float dt = Math.min(.05f, (now - lastFrame) / 1_000_000_000f);
-        float result = advance(now, dt);
+        float elapsed = (now - lastFrame) / 1_000_000_000f;
+        float dt = Math.min(.05f, elapsed);
+        if (elapsed > .15f) {
+            velocity = 0f;
+            spinRate = 0f;
+        }
+        float result = advance(now, dt, motion);
         // Velocidad de giro suavizada; MenuPoses la usa para la inercia del cuerpo.
-        if (dt > 0f && !Float.isNaN(spinYaw)) {
-            float rate = (yaw - spinYaw) / dt;
+        if (elapsed > 0f && !Float.isNaN(spinYaw)) {
+            float rate = (yaw - spinYaw) / elapsed;
             spinRate += (rate - spinRate) * (1f - (float) Math.exp(-dt * 12f));
         }
         spinYaw = yaw;
@@ -671,9 +844,14 @@ public final class SkinStage {
         return result;
     }
 
-    private float advance(long now, float dt) {
+    private float advance(long now, float dt, float motion) {
         lastFrame = now;
         if (pressed) {
+            spinTo = Float.NaN;
+            return yaw;
+        }
+        if (motion <= 0f) {
+            velocity = 0f;
             spinTo = Float.NaN;
             return yaw;
         }
@@ -686,8 +864,9 @@ public final class SkinStage {
             idleSince = now;
             return yaw;
         }
-        yaw += velocity * dt;
-        velocity *= (float) Math.exp(-3.2f * dt);
+        float damping = (float) Math.exp(-3.2f * dt);
+        yaw += velocity * (1f - damping) / 3.2f;
+        velocity *= damping;
         if (Math.abs(velocity) < 8f) {
             velocity = 0f;
             if ((now - idleSince) / 1_000_000_000f > 2.2f) {
@@ -713,33 +892,90 @@ public final class SkinStage {
     };
 
     private static final long CLOCK_ZERO = System.nanoTime();
+    private float pointingWeight;
+    private float previewFrame = Float.NaN;
+    private float previewStart;
+    private float pointerEntered;
+    private boolean pointerInside;
 
     /** Segundos desde que se cargó la clase (cabe en un float sin perder precisión). */
     private static float clock() {
         return (System.nanoTime() - CLOCK_ZERO) / 1_000_000_000f;
     }
 
-    public static void renderLookingAt(GuiGraphics g, int x1, int y1, int x2, int y2, float scale, float yOffset,
+    public void renderPreview(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, float scale, float yOffset,
+            LivingEntity entity, float extraYaw, float mouseX, float mouseY, Stance stance, float time, Act act) {
+        boolean pointing = !dragging() && mouseX >= x1 && mouseX < x2 && mouseY >= y1 && mouseY < y2;
+        float centerX = (x1 + x2) / 2f;
+        float eyeY = y1 + (y2 - y1) * .32f;
+        float now = clock();
+        if (Float.isNaN(previewFrame) || now - previewFrame > .5f) {
+            previewStart = now;
+            pointerInside = false;
+            pointingWeight = 0f;
+        }
+        if (pointing && !pointerInside) pointerEntered = now;
+        pointerInside = pointing;
+        float dt = Float.isNaN(previewFrame) ? 0f : Math.clamp(now - previewFrame, 0f, .10f);
+        previewFrame = now;
+        float motion = UiKit.motion(Minecraft.getInstance());
+        float target = pointing ? 1f : 0f;
+        pointingWeight = motion <= 0f ? target
+                : pointingWeight + (target - pointingWeight) * (1f - (float) Math.exp(-14f * dt));
+        var style = ClientSettings.poseStyle();
+        float attention = pointingWeight * motion * Math.min(1f, style.idle);
+        float action = act == null ? 0f : Math.max(Math.max(act.load, act.recover), Math.max(act.strike, act.brace));
+        float focus = (1f - .8f * action) * attention;
+        float idle = motion * style.idle * (1f - Math.max(action, attention)) * (dragging() ? 0f : 1f);
+        float sweep = switch (style) {
+            case HERO -> 8f * (float) Math.sin(time * 1.1f);
+            case SWIFT -> 7f * (float) Math.sin(time * 2.5f);
+            case SHOWCASE -> 18f * (float) Math.sin(time * .83f);
+            case CALM -> 3f * (float) Math.sin(time * .78f);
+            default -> 6f * (float) Math.sin(time * 1.45f);
+        };
+        // La cámara se acerca desde un lateral. El giro manual tiene prioridad sobre la entrada.
+        float camera = pressed ? 0f : Math.min(1f, style.idle) * motion;
+        float entry = UiKit.menuOffset((now - previewStart) / .56f, camera)
+                * Math.min(1f, ClientSettings.transition().zoom);
+        float nod = UiKit.lightPulse((now - pointerEntered) / .48f, focus);
+        float side = centerX < g.guiWidth() * .5f ? -1f : 1f;
+        float turn = style == ClientSettings.PoseStyle.STILL ? yaw
+                : extraYaw + sweep * idle + side * (44f * entry - 10f * nod);
+        float zoom = 1f - .16f * entry + .05f * focus + .023f * nod;
+        zoom = Math.min(zoom, Math.max(1f, (y2 - y1 - 2f) / Math.max(1f, scale * 1.97f)));
+        float shift = .018f * (float) Math.sin(time * 2.15f * style.tempo) * idle;
+        // Compensar la escala en unidades de la entidad mantiene los pies en la peana.
+        shift += .96f * (1f / zoom - 1f);
+        float tracking = camera * (1f - .8f * action);
+        float lookX = centerX + Math.clamp(mouseX - centerX, -78f, 78f) * (.33f + .67f * pointingWeight) * tracking;
+        float lookY = eyeY + Math.clamp(mouseY - eyeY, -55f, 65f) * (.19f + .81f * pointingWeight) * tracking;
+        renderLookingAt(g, x1, y1, x2, y2, scale * zoom, yOffset + shift,
+                entity, turn, lookX, lookY + 14f * nod, stance, time, act);
+    }
+
+    public static void renderLookingAt(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, float scale, float yOffset,
             LivingEntity entity, float extraYaw, float mouseX, float mouseY, Stance stance, float time) {
         renderLookingAt(g, x1, y1, x2, y2, scale, yOffset, entity, extraYaw, mouseX, mouseY, stance, time, null);
     }
 
-    public static void renderLookingAt(GuiGraphics g, int x1, int y1, int x2, int y2, float scale, float yOffset,
+    public static void renderLookingAt(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, float scale, float yOffset,
             LivingEntity entity, float extraYaw, float mouseX, float mouseY, Stance stance, float time, Act act) {
         float cx = (x1 + x2) / 2f;
         float eyeY = y1 + (y2 - y1) * .32f;
-        float[] gaze = LOOKS.computeIfAbsent(entity.getId(), id -> new float[] {mouseX, mouseY, clock()});
         float now = clock();
-        float dt = Math.min(.1f, now - gaze[2]);
+        float[] gaze = LOOKS.computeIfAbsent(entity.getId(), id -> new float[] {mouseX, mouseY, now});
+        float elapsed = now - gaze[2];
         gaze[2] = now;
-        // La mirada sigue al ratón con un poco de retraso, como un movimiento de ojos y cuello real.
-        float follow = UiKit.motion(Minecraft.getInstance()) <= 0f ? 1f : 1f - (float) Math.exp(-dt * 9f);
+        // Si el retrato volvió a mostrarse, parte del objetivo actual y evita arrastrar una mirada vieja.
+        boolean snap = UiKit.motion(Minecraft.getInstance()) <= 0f || elapsed > .35f;
+        float follow = snap ? 1f : 1f - (float) Math.exp(-Math.min(.1f, elapsed) * 9f);
         gaze[0] += (mouseX - gaze[0]) * follow;
         gaze[1] += (mouseY - gaze[1]) * follow;
         float ax = (float) Math.atan((cx - gaze[0]) / 40f);
         float ay = (float) Math.atan((eyeY - gaze[1]) / 40f);
         // Durante la entrada la mirada se relaja para que mande el movimiento.
-        float look = act == null ? 1f : 1f - .65f * act.motion
+        float look = act == null ? Math.min(1f, ClientSettings.poseStyle().idle) : 1f - .65f * act.motion
                 * Math.max(Math.max(act.load, act.strike), Math.max(act.brace, act.recover));
         render(g, x1, y1, x2, y2, scale, yOffset, entity, extraYaw + ax * 20f * look, ax * 20f / 28f * look,
                 ay * 20f / 18f * look, stance, time, act);
@@ -749,15 +985,23 @@ public final class SkinStage {
      * Dibuja {@code entity} en el rectángulo. {@code yaw} gira el cuerpo, {@code lookX/lookY} orientan la cabeza
      * (−1..1) y {@code time} anima la respiración y los gestos de la pose.
      */
-    public static void render(GuiGraphics g, int x1, int y1, int x2, int y2, float scale, float yOffset,
+    public static void render(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, float scale, float yOffset,
             LivingEntity entity, float yaw, float lookX, float lookY, Stance stance, float time) {
         render(g, x1, y1, x2, y2, scale, yOffset, entity, yaw, lookX, lookY, stance, time, null);
     }
 
-    public static void render(GuiGraphics g, int x1, int y1, int x2, int y2, float scale, float yOffset,
+    public static void render(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, float scale, float yOffset,
             LivingEntity entity, float yaw, float lookX, float lookY, Stance stance, float time, Act act) {
         if (act != null) yaw += act.extraYaw;
         float motion = UiKit.motion(Minecraft.getInstance());
+        if (act != null) {
+            // Ampliar el campo de visión durante saltos y zancadas sin desplazar el suelo.
+            float lift = Math.max(0f, -act.dy);
+            float headroom = (y2 - y1 - 2f) / Math.max(1f, scale);
+            float zoom = Math.min(1f, Math.max(2f, headroom) / (2f + lift + .12f * act.load * motion));
+            yOffset += .96f * (1f / zoom - 1f);
+            scale *= zoom;
+        }
         boolean animated = entity instanceof Portrait portrait && portrait.animate(stance, act, motion);
         var dispatcher = Minecraft.getInstance().getEntityRenderDispatcher();
         EntityRenderer<? super LivingEntity, ?> renderer = dispatcher.getRenderer(entity);
@@ -777,14 +1021,11 @@ public final class SkinStage {
             living.scale = 1f;
             living.ageInTicks = time * 20f;
             living.walkAnimationSpeed = 0f;
-            if (act != null) {
-                living.walkAnimationPos = act.walkPos;
-                living.walkAnimationSpeed = act.walkSpeed;
-            }
         }
         if (state instanceof ArmedEntityRenderState armed) applyStance(armed);
-        if (animated) MenuPoses.clear(entity.getId());
-        else MenuPoses.plan(entity.getId(), time, act, stance, motion);
+        if (animated) MenuPoses.playingClip(entity.getId());
+        else MenuPoses.plan(entity.getId(), time, act, stance,
+                act == null ? motion * ClientSettings.poseStyle().idle : motion);
         MenuPoses.spin(entity.getId(), pendingSpin);
         pendingSpin = 0f;
         Quaternionf view = new Quaternionf().rotateZ((float) Math.PI);
@@ -798,13 +1039,14 @@ public final class SkinStage {
         Vector2f a = pose.transformPosition(new Vector2f(x1, y1));
         Vector2f b = pose.transformPosition(new Vector2f(x2, y2));
         float poseScale = (float) Math.hypot(pose.m00(), pose.m01());
-        g.submitEntityRenderState(state, scale * poseScale, translation, view, tilt,
+        g.entity(state, scale * poseScale, translation, view, tilt,
                 Math.round(Math.min(a.x, b.x)), Math.round(Math.min(a.y, b.y)),
                 Math.round(Math.max(a.x, b.x)), Math.round(Math.max(a.y, b.y)));
     }
 
     private static void applyStance(ArmedEntityRenderState state) {
-        state.attackTime = 0f;
+        state.currentSwing = null;
+        state.swingAnimation = 0f;
         boolean right = state.rightHandItemStack != null && !state.rightHandItemStack.isEmpty();
         boolean left = state.leftHandItemStack != null && !state.leftHandItemStack.isEmpty();
         state.rightArmPose = right ? HumanoidModel.ArmPose.ITEM : HumanoidModel.ArmPose.EMPTY;
@@ -812,18 +1054,32 @@ public final class SkinStage {
     }
 
     /** Peana elíptica con borde del color del modo y un anillo de partículas que orbitan alrededor de los pies. */
-    public static void pedestal(GuiGraphics g, float cx, float cy, float radius, int accent, float time, float motion, boolean front) {
+    public static void pedestal(GuiGraphicsExtractor g, float cx, float cy, float radius, int accent, float time, float motion, boolean front) {
+        float entry = UiKit.menuOffset(time / .52f, motion) * Math.min(1f, ClientSettings.transition().zoom);
+        radius *= 1f - .36f * entry;
         if (!front) {
             g.pose().pushMatrix();
             g.pose().translate(cx, cy);
             g.pose().scale(1f, .3f);
-            UiKit.ring(g, 0, 3, radius + 4, radius + 4, 0x50000000);
+            UiKit.glow(g, 0, 3, radius + 6, 0x82000000);
             UiKit.ring(g, 0, 0, radius, radius, UiKit.mix(UiKit.PANEL_SHADE, accent, .22f));
-            UiKit.ring(g, 0, 0, radius * .72f, radius * .72f, UiKit.alpha(accent, .16f));
+            UiKit.glow(g, 0, 0, radius * .82f, UiKit.alpha(accent, .26f));
             UiKit.ring(g, 0, 0, radius, 2.2f, UiKit.alpha(accent, .75f));
             g.pose().popMatrix();
         }
-        int dots = 12;
+        if (motion > 0f && radius >= 10f && ClientSettings.extraEffects()) {
+            float angle = time * 1.95f + entry * 2f;
+            float depth = (float) Math.sin(angle);
+            if ((depth > 0f) == front) {
+                float x = cx + radius * (float) Math.cos(angle);
+                float y = cy + radius * .30f * depth;
+                UiKit.glowEllipse(g, x, y, 5f + 4f * Math.abs(depth), 2.2f,
+                        UiKit.alpha(UiKit.mix(accent, 0xFFFFFFFF, .55f), .84f * motion));
+            }
+        }
+        if (!ClientSettings.particles() || motion <= 0f) return;
+        int dots = ClientSettings.quality() == ClientSettings.Quality.LOW ? 3 : 6;
+        int particleColor = UiKit.mix(accent, 0xFFFFFFFF, .35f);
         float spin = motion > 0f ? time * 1.1f : 0f;
         for (int i = 0; i < dots; i++) {
             double a = spin + i * Math.PI * 2 / dots;
@@ -833,10 +1089,9 @@ public final class SkinStage {
             float lift = motion > 0f ? 2.5f * (float) Math.sin(time * 2.3f + i) : 0f;
             float py = cy + sin * (radius + 2f) * .3f - 3f - lift;
             float depth = .45f + .55f * (sin + 1f) / 2f;
-            int c = UiKit.alpha(UiKit.mix(accent, 0xFFFFFFFF, .35f), .85f * depth);
-            int x = Math.round(px);
-            int y = Math.round(py);
-            g.fill(x, y, x + 1 + (i % 3 == 0 ? 1 : 0), y + 1 + (i % 3 == 0 ? 1 : 0), c);
+            float flicker = .65f + .35f * (float) Math.sin(time * 2.9f + i * 2f);
+            UiParticles.mote(g, px, py, .72f + .52f * depth, particleColor,
+                    .61f * depth * flicker * motion);
         }
     }
 }

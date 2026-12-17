@@ -4,6 +4,8 @@ import com.mojang.authlib.GameProfile;
 import com.zigythebird.playeranim.animation.PlayerAnimationController;
 import com.zigythebird.playeranim.api.PlayerAnimationAccess;
 import com.zigythebird.playeranimcore.animation.AnimationData;
+import com.zigythebird.playeranimcore.animation.layered.modifier.AbstractFadeModifier;
+import com.zigythebird.playeranimcore.easing.EasingType;
 import com.zigythebird.playeranimcore.enums.PlayState;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -37,7 +39,7 @@ public final class Portrait extends RemotePlayer {
     public void equip(EquipmentSlot slot, ItemStack stack) {
         ItemStack value = stack == null ? ItemStack.EMPTY : stack;
         ItemStack current = getItemBySlot(slot);
-        if (current == value || current.isEmpty() && value.isEmpty()) return;
+        if (current == value || ItemStack.matches(current, value)) return;
         setItemSlot(slot, value);
     }
 
@@ -50,14 +52,20 @@ public final class Portrait extends RemotePlayer {
         }
         if (animatedStance != stance || act.startedAt != animationStartedAt) {
             var manager = PlayerAnimationAccess.getPlayerAnimManager(this);
-            if (menuAnimation != null) manager.removeLayer(menuAnimation);
-            menuAnimation = new PlayerAnimationController(this, (controller, state, setter) -> PlayState.STOP);
-            manager.addAnimLayer(1000, menuAnimation);
+            if (menuAnimation == null) {
+                menuAnimation = new PlayerAnimationController(this, (controller, state, setter) -> PlayState.STOP);
+                manager.addAnimLayer(1000, menuAnimation);
+            }
             Identifier id = Identifier.fromNamespaceAndPath("pvpduelos", stance.name().toLowerCase(Locale.ROOT));
+            boolean playing = menuAnimation.isActive()
+                    ? menuAnimation.replaceAnimationWithFade(
+                            AbstractFadeModifier.standardFadeIn(stance == SkinStage.Stance.SWORD ? 2 : 3,
+                                    EasingType.EASE_IN_OUT_SINE), id)
+                    : menuAnimation.triggerAnimation(id);
             animatedStance = stance;
             animationStartedAt = act.startedAt;
             animationTick = 0;
-            if (!menuAnimation.triggerAnimation(id)) {
+            if (!playing) {
                 manager.removeLayer(menuAnimation);
                 menuAnimation = null;
             }
@@ -65,9 +73,12 @@ public final class Portrait extends RemotePlayer {
         if (menuAnimation == null) return false;
         float ticks = act.t * 20f;
         int wholeTicks = (int) ticks;
-        while (animationTick < wholeTicks) {
-            menuAnimation.tick(new AnimationData(0f, 0f, false));
-            animationTick++;
+        if (animationTick < wholeTicks) {
+            AnimationData frame = new AnimationData(0f, 0f, false);
+            while (animationTick < wholeTicks) {
+                menuAnimation.tick(frame);
+                animationTick++;
+            }
         }
         menuAnimation.setupAnim(new AnimationData(0f, ticks - wholeTicks, false));
         return menuAnimation.isActive();

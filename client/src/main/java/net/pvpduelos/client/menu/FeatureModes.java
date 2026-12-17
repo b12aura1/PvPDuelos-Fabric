@@ -5,7 +5,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.function.Supplier;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.sounds.SoundManager;
@@ -67,11 +67,11 @@ final class FeatureModes extends DuelPanel {
                 }
 
                 @Override
-                protected void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float delta) {}
+                protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {}
             }));
         }
         if (leaderboard) {
-            action("Clasificación global", () -> minecraft.setScreen(new StandingsScreen(null, this)),
+            action("Clasificación global", () -> minecraft.gui.setScreen(new StandingsScreen(null, this)),
                     left + 12, top + panelHeight - 49, panelWidth - 24);
         }
         action("Atrás", this::onClose, left + 12, top + panelHeight - 25, panelWidth - 24);
@@ -80,7 +80,7 @@ final class FeatureModes extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         float motion = UiKit.motion(minecraft);
         float time = seconds();
         for (int i = 0; i < tiles.size(); i++) {
@@ -90,7 +90,7 @@ final class FeatureModes extends DuelPanel {
     }
 
     /** Tarjeta de modo: emblema, nombre y, según la pantalla, la barra rápida del kit o tu rango y Elo. */
-    private void renderTile(GuiGraphics g, Mode mode, Button tile, int order, float motion, float time) {
+    private void renderTile(GuiGraphicsExtractor g, Mode mode, Button tile, int order, float motion, float time) {
         int x = tile.getX();
         int y = tile.getY();
         int right = x + tile.getWidth();
@@ -98,16 +98,17 @@ final class FeatureModes extends DuelPanel {
         int h = bottom - y;
         int accent = mode.accent();
         boolean over = tile.isHoveredOrFocused();
-        float appear = motion > 0f ? UiKit.ease((time - .08f - order * .05f) / .35f) : 1f;
-        g.pose().pushMatrix();
-        g.pose().translate(0, (1f - appear) * 10f - (over ? motion : 0f));
+        float phase = (time - .035f * order) / .43f;
+        float appear = motion > 0f ? UiKit.ease(phase) : 1f;
         if (over) {
             UiKit.glowEllipse(g, (x + right) / 2f, bottom + 3, (right - x) * .55f, 8f, UiKit.alpha(0xFF000000, .5f * motion));
             UiKit.glow(g, (x + right) / 2f, (y + bottom) / 2f, (right - x) * .6f, UiKit.alpha(accent, .22f));
         }
         UiKit.framed(g, x, y, right, bottom, 7, UiKit.mix(UiKit.OUTLINE, accent, over ? .75f : .38f),
                 UiKit.mix(UiKit.PANEL_LIGHT, accent, over ? .16f : .09f), UiKit.PANEL_SHADE);
-        UiKit.sheen(g, x + 1, y + 1, right - 1, y + h / 2, 6, accent, over ? .16f : .08f);
+        UiKit.sheen(g, x + 1, y + 1, right - 1, y + h / 2, 6, accent, (over ? .16f : .08f) * appear);
+        UiKit.cinematicSweep(g, x + 4, y + 2, right - 4, bottom - 2, accent,
+                order % 2 == 0 ? 1 : -1, phase, motion * .48f);
         touches.get(order).render(g, x, y, right, bottom, over ? 1f : 0f, accent);
         g.fill(x + 1, y + 6, x + 3, bottom - 6, UiKit.alpha(accent, .85f));
         int emblem = Math.min(26, h - 10);
@@ -123,11 +124,10 @@ final class FeatureModes extends DuelPanel {
         } else if (over) {
             UiKit.fittedText(g, font, "›", right - 8, y + (h - 9) / 2, 6, accent, true);
         }
-        g.pose().popMatrix();
     }
 
     /** Las primeras casillas de la barra rápida del kit de ese modo. */
-    private void renderHotbar(GuiGraphics g, Mode mode, int x, int right, int bottom, int accent) {
+    private void renderHotbar(GuiGraphicsExtractor g, Mode mode, int x, int right, int bottom, int accent) {
         List<ItemStack> kit = Session.KITS.get(mode.command());
         int cell = 15;
         int count = Math.min(9, (right - x - 14) / (cell + 1));
@@ -140,14 +140,14 @@ final class FeatureModes extends DuelPanel {
             g.pose().pushMatrix();
             g.pose().translate(cx + cell / 2f, y + cell / 2f);
             g.pose().scale(.75f, .75f);
-            g.renderItem(stack, -8, -8);
+            g.item(stack, -8, -8);
             g.pose().popMatrix();
         }
         if (kit == null) UiKit.fittedText(g, font, "Cargando kit…", x + 8, y + 3, right - x - 16, UiKit.TEXT_MUTED, false);
     }
 
     /** Tu insignia, Elo y rango en el modo (o el progreso de calibración). */
-    private void renderRankInfo(GuiGraphics g, Mode mode, int x, int right, int bottom, int accent, float time) {
+    private void renderRankInfo(GuiGraphicsExtractor g, Mode mode, int x, int right, int bottom, int accent, float time) {
         int y = bottom - 18;
         if (Session.ratings.get(mode.command()) instanceof JsonObject stats && stats.get("rank") instanceof JsonObject rank
                 && rank.has("label") && stats.has("elo")) {
@@ -164,7 +164,7 @@ final class FeatureModes extends DuelPanel {
     }
 
     private void choose(Mode mode) {
-        minecraft.setScreen(switch (feature) {
+        minecraft.gui.setScreen(switch (feature) {
             case EDIT_KIT -> new KitScreen(mode, this);
             case LEADERBOARD -> new StandingsScreen(mode, this);
             case TOURNAMENT_KITS -> new CaptureKitScreen(mode, this);

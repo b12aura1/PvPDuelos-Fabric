@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.Supplier;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.Items;
@@ -42,17 +42,17 @@ final class ArenaEditor extends DuelPanel {
         int second = left + 18 + cardWidth;
         int start = top + 61;
         int step = row + gap;
-        tool("Aparición 1", () -> pointStatus(true), Items.RED_BANNER, 0xFFFF9D9D, "punto 1", first, start, cardWidth, row);
-        tool("Aparición 2", () -> pointStatus(false), Items.BLUE_BANNER, 0xFF8EB8FF, "punto 2", second, start, cardWidth, row);
+        tool("Aparición 1", () -> pointStatus(true), Items.BANNER.red(), 0xFFFF9D9D, "punto 1", first, start, cardWidth, row);
+        tool("Aparición 2", () -> pointStatus(false), Items.BANNER.blue(), 0xFF8EB8FF, "punto 2", second, start, cardWidth, row);
         tool("Esquina 1", () -> cornerStatus(true), Items.TARGET, UiKit.ACCENT, "esquina 1", first, start + step, cardWidth, row);
         tool("Esquina 2", () -> cornerStatus(false), Items.TARGET, UiKit.ACCENT, "esquina 2", second, start + step, cardWidth, row);
         publish = addRenderableWidget(new Card("Publicar arena", () -> "Guardar el borrador", Items.WRITABLE_BOOK,
                 0xFF86E9B9, this::publishArena, first, start + 2 * step, cardWidth, row));
         edits.add(addRenderableWidget(new Card("Cancelar edición", () -> "Revisar antes de salir", Items.BARRIER,
-                0xFFFFA978, () -> minecraft.setScreen(new DiscardArenaScreen(this)),
+                0xFFFFA978, () -> minecraft.gui.setScreen(new DiscardArenaScreen(this)),
                 second, start + 2 * step, cardWidth, row)));
         int footer = top + panelHeight - 23;
-        teamSpawns = hasTeamSpawns ? action("Apariciones de equipo", () -> minecraft.setScreen(new ArenaTeamSpawns(this)),
+        teamSpawns = hasTeamSpawns ? action("Apariciones de equipo", () -> minecraft.gui.setScreen(new ArenaTeamSpawns(this)),
                 first, footer - 22, panelWidth - 24) : null;
         previewFirst = null;
         previewSecond = null;
@@ -102,7 +102,7 @@ final class ArenaEditor extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         if (publishingId != null && System.nanoTime() - publishingSince >= 8_000_000_000L) {
             publishingId = null;
             feedback = "Sin confirmación. Puedes volver a intentar.";
@@ -119,7 +119,7 @@ final class ArenaEditor extends DuelPanel {
         arenaCheck(graphics, left + 22 + 2 * width, width, "Límites", bounds, UiKit.ACCENT_LIGHT);
     }
 
-    private void arenaCheck(GuiGraphics graphics, int x, int width, String label, String status, int accent) {
+    private void arenaCheck(GuiGraphicsExtractor graphics, int x, int width, String label, String status, int accent) {
         int color = switch (status) {
             case "READY" -> accent;
             case "UNSAFE" -> 0xFFF2A97D;
@@ -132,8 +132,14 @@ final class ArenaEditor extends DuelPanel {
             default -> "Falta";
         };
         UiKit.framed(graphics, x, top + 42, x + width, top + 56, 5,
-                UiKit.mix(UiKit.WELL_EDGE, color, .35f), UiKit.WELL, UiKit.PANEL_SHADE);
-        UiKit.fittedText(graphics, font, label + " · " + state, x + width / 2, top + 45, width - 8, color, true);
+                UiKit.mix(UiKit.WELL_EDGE, color, .44f), UiKit.mix(UiKit.WELL, color, .11f), UiKit.PANEL_SHADE);
+        if (width >= 45) {
+            float pulse = "UNSAFE".equals(status) ? UiKit.lightPulse(seconds() % 1.7f / 1.7f, UiKit.motion(minecraft)) : 0f;
+            UiKit.round(graphics, x + 5, top + 47, x + 9, top + 51, 2, color);
+            UiKit.glow(graphics, x + 7, top + 49, 7f, UiKit.alpha(color, .2f + .25f * pulse));
+        }
+        int inset = width >= 45 ? 11 : 3;
+        UiKit.fittedText(graphics, font, label + " · " + state, x + (width + inset) / 2, top + 45, width - inset - 3, color, true);
     }
 
     private void publishArena() {

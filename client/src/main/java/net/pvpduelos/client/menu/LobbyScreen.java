@@ -2,7 +2,7 @@ package net.pvpduelos.client.menu;
 
 import java.util.HashMap;
 import java.util.Map;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -16,6 +16,9 @@ final class LobbyScreen extends DuelPanel {
     private int stageLeft;
     private boolean showStage;
     private boolean greeted;
+    private boolean pointerOverSkin;
+    private int stageColor = UiKit.ACCENT;
+    private long stageFrame;
     private int nextGesture;
     private long drawAt;
     private ItemStack requestedHeld = ItemStack.EMPTY;
@@ -24,7 +27,7 @@ final class LobbyScreen extends DuelPanel {
             SkinStage.Stance.CLAP, SkinStage.Stance.BOW};
 
     LobbyScreen() {
-        super("Try-pvp", "Inicio", null);
+        super("TryPvP", "Inicio", null);
     }
 
     @Override
@@ -42,13 +45,13 @@ final class LobbyScreen extends DuelPanel {
 
     @Override
     protected void init() {
-        int gap = height < 165 ? 4 : 7;
+        int gap = height < 165 ? 4 : 9;
         var result = Session.COMBAT.lastResult();
-        int rows = result == null ? 4 : 5;
+        int rows = 4;
         int gaps = rows - 2;
         int row = Math.clamp((height - 52 - gaps * gap) / rows, 21, 35);
         int playHeight = 2 * row;
-        layout(480, 52 + gaps * gap + rows * row);
+        layout(516, 52 + gaps * gap + rows * row);
         showStage = panelWidth >= 352 && minecraft.player != null && minecraft.level != null;
         portrait = showStage ? new Portrait(minecraft.level, minecraft.player.getGameProfile()) : null;
         int first = left + 12;
@@ -63,26 +66,37 @@ final class LobbyScreen extends DuelPanel {
         shownHeld = requestedHeld = ItemStack.EMPTY;
         drawAt = 0;
         greeted = false;
-        heldItems.put(addRenderableWidget(new Card("Jugar", () -> "Ranked y Unranked", Items.DIAMOND_SWORD, UiKit.ACCENT,
-                () -> minecraft.setScreen(new QueueScreen(this)), first, start, fullWidth, playHeight).hero().hdIcon("play")),
+        heldItems.put(addRenderableWidget(new Card("Jugar", this::playLabel, Items.DIAMOND_SWORD, UiKit.ACCENT,
+                () -> minecraft.gui.setScreen(new QueueScreen(this)), first, start, fullWidth, playHeight).hero().hdIcon("play")),
                 new ItemStack(Items.DIAMOND_SWORD));
-        heldItems.put(addRenderableWidget(new Card("Editar kit", () -> "Ordena tu inventario", Items.BUNDLE, 0xFFE0A36E,
-                () -> minecraft.setScreen(new FeatureModes(FeatureModes.Feature.EDIT_KIT, this)), first, firstRow, column, row).hdIcon("kit")),
-                new ItemStack(Items.CHEST));
-        partyCard = addRenderableWidget(new Card("Party", this::partyLabel, Items.WHITE_BANNER, 0xFF86E9B9,
-                () -> minecraft.setScreen(new PartyScreen(this)), second, firstRow, fullWidth - column - 8, row).hdIcon("party"));
-        heldItems.put(partyCard, new ItemStack(Items.WHITE_BANNER));
-        heldItems.put(addRenderableWidget(new Card("Clasificación", () -> "Mejores por modo", Items.WRITABLE_BOOK, 0xFFB9A2FF,
-                () -> minecraft.setScreen(new FeatureModes(FeatureModes.Feature.LEADERBOARD, this)), first, lastRow, fullWidth, row).hdIcon("podium")),
-                new ItemStack(Items.GOLD_BLOCK));
+        int kitSlot = TryPvPBridge.kitLayoutSlot(minecraft);
+        ItemStack kitIcon = kitSlot < 0 ? new ItemStack(Items.BOOK) : minecraft.player.getInventory().getItem(kitSlot).copy();
+        heldItems.put(addRenderableWidget(new Card("Editor de kits", () -> "Distribución de kits", kitIcon, 0xFFE0A36E,
+                () -> TryPvPBridge.openKitDistribution(minecraft), first, firstRow, column, row)), kitIcon);
+        partyCard = addRenderableWidget(new Card("Party", this::partyLabel, Items.BANNER.white(), 0xFF86E9B9,
+                () -> minecraft.gui.setScreen(new PartyScreen(this)), second, firstRow, fullWidth - column - 8, row).hdIcon("party"));
+        heldItems.put(partyCard, new ItemStack(Items.BANNER.white()));
+        int settingsWidth = result == null ? fullWidth : column;
+        heldItems.put(addRenderableWidget(new Card("Ajustes", () -> "Imagen, movimiento y sonido", Items.COMPARATOR, 0xFF91C9F3,
+                () -> minecraft.gui.setScreen(new SettingsScreen(this)), first, lastRow, settingsWidth, row).hdIcon("settings")),
+                new ItemStack(Items.COMPARATOR));
         if (result != null) {
             addRenderableWidget(new Card("Último duelo", () -> result.title() + " · " + result.opponent(), Items.CLOCK,
-                    result.color(), () -> minecraft.setScreen(new ResultScreen(result, this)),
-                    first, lastRow + row + gap, fullWidth, row).hdIcon("last_duel"));
+                    result.color(), () -> minecraft.gui.setScreen(new ResultScreen(result, this)),
+                    second, lastRow, fullWidth - column - 8, row).hdIcon("last_duel"));
         }
     }
 
+    private String playLabel() {
+        String mode = Session.LOBBY_PRESENTATION.searchMode();
+        return mode.isEmpty() ? "Ranked y Unranked" : "En cola · " + mode;
+    }
+
     private String partyLabel() {
+        if (TryPvPBridge.connected(minecraft)) {
+            if (TryPvPBridge.partyInviter() != null) return "Invitación pendiente";
+            return TryPvPBridge.hasParty(minecraft) ? "Gestiona tu grupo" : "Crea un grupo";
+        }
         if (Session.activeTeamChallenge() != null) return "Reto 2 contra 2 pendiente";
         if (Session.partyView == null) return "Invita a tus amigos";
         if (Session.partyView.hasInvitation()) return "Invitación pendiente";
@@ -91,10 +105,16 @@ final class LobbyScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
-        if (Session.activeTeamChallenge() != null || Session.partyView != null && Session.partyView.hasInvitation()) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        if (TryPvPBridge.partyInviter() != null || Session.activeTeamChallenge() != null
+                || Session.partyView != null && Session.partyView.hasInvitation()) {
             int x = partyCard.getX() + partyCard.getWidth() - 7;
             int y = partyCard.getY() + 6;
+            float motion = UiKit.motion(minecraft);
+            if (motion > 0f) {
+                float pulse = UiKit.lightPulse(seconds() % 1.4f / 1.4f, motion);
+                UiKit.ring(graphics, x, y, 4f + pulse * 3f, 1f, UiKit.alpha(UiKit.ACCENT_LIGHT, pulse * .48f));
+            }
             UiKit.round(graphics, x - 3, y - 3, x + 3, y + 3, 3, UiKit.ACCENT_LIGHT);
         }
         if (!showStage || portrait == null) return;
@@ -104,38 +124,61 @@ final class LobbyScreen extends DuelPanel {
         int bottom = top + panelHeight - 8;
         int middle = (x + right) / 2;
         boolean overStage = mouseX >= x && mouseX < right && mouseY >= y && mouseY < bottom;
-        UiKit.framed(graphics, x, y, right, bottom, 8,
-                UiKit.mix(UiKit.OUTLINE, UiKit.ACCENT, overStage || stage.dragging() ? .55f : 0f), 0xFF1D1E23, UiKit.PANEL);
-        UiKit.stageGlow(graphics, x, y, right, bottom, UiKit.ACCENT, 1f);
-        int size = Math.min(45, (bottom - y - 26) / 2);
-        float motion = UiKit.motion(minecraft);
-        float time = seconds();
-        if (!greeted && time >= .18f) {
-            greeted = true;
-            performGesture(chainedOpen() ? SkinStage.Stance.NOD : SkinStage.Stance.WAVE, motion);
-        }
-        float yaw = stage.update(motion) + (float) Math.sin(time * .7) * 9f * motion;
-        int areaTop = y + 4;
-        int areaBottom = bottom - 20;
-        float mid = (areaTop + areaBottom) / 2f;
-        float feet = mid + size * .96f;
-        SkinStage.pedestal(graphics, middle, feet, size * .62f, UiKit.ACCENT, time, motion, false);
+        int stageTint = UiKit.ACCENT;
         ItemStack held = ItemStack.EMPTY;
         for (var entry : heldItems.entrySet()) {
-            if (entry.getKey().isHoveredOrFocused()) held = entry.getValue();
+            Card card = entry.getKey();
+            if (!card.active) continue;
+            if (card.coversPointer(mouseX, mouseY) || card.focusedFromKeyboard()) {
+                held = entry.getValue();
+                stageTint = card.tint();
+                if (card.coversPointer(mouseX, mouseY)) break;
+            }
         }
+        float motion = UiKit.motion(minecraft);
+        float time = seconds();
         long now = System.nanoTime();
+        float dt = Math.clamp((now - stageFrame) / 1e9f, 0f, .10f);
+        float blend = motion <= 0f || stageFrame == 0 ? 1f : 1f - (float) Math.exp(-dt * 16f);
+        stageFrame = now;
+        stageColor = UiKit.mix(stageColor, stageTint, blend);
+        stageTint = stageColor;
+        float stageLight = UiKit.lightPulse((now - drawAt) / 520_000_000f, motion);
+        UiKit.framed(graphics, x, y, right, bottom, 9,
+                UiKit.mix(UiKit.OUTLINE, stageTint, overStage || stage.dragging() ? .67f : .36f), 0xFF1A1B23, 0xFF090A0E);
+        graphics.enableScissor(x + 3, y + 3, right - 3, bottom - 3);
+        UiKit.stageGlow(graphics, x + 2, y + 2, right - 2, bottom - 21, stageTint, .58f + .34f * stageLight);
+        int stageWidth = right - x;
+        UiKit.glowEllipse(graphics, middle, y + 20f, stageWidth * .52f, 34f, UiKit.alpha(stageTint, .16f));
+        UiKit.fadeLine(graphics, x + 11, right - 11, bottom - 30, UiKit.alpha(stageTint, .44f), .36f, .36f);
+        graphics.disableScissor();
+        int size = Math.min(48, (bottom - y - 39) / 2);
+        if (!greeted && time >= .18f) {
+            greeted = true;
+            performGesture(held.isEmpty() ? SkinStage.Stance.WAVE : SkinStage.Stance.NOD, motion);
+        } else if (greeted && overStage && !pointerOverSkin && !stage.pressed() && stage.act(motion) == null) {
+            performGesture(GREETINGS[nextGesture++ % GREETINGS.length], motion);
+        }
+        pointerOverSkin = overStage;
+        float yaw = stage.update(motion) + (float) Math.sin(time * .7) * 9f * motion;
+        int areaTop = y + 13;
+        int areaBottom = bottom - 33;
+        float mid = (areaTop + areaBottom) / 2f;
+        float feet = mid + size * .96f;
+        SkinStage.pedestal(graphics, middle, feet, size * .62f, stageTint, time, motion, false);
         if (held != requestedHeld) {
             requestedHeld = held;
             drawAt = now;
-            performGesture(held.is(Items.DIAMOND_SWORD) ? SkinStage.Stance.GUARD
-                    : held.is(Items.WHITE_BANNER) ? SkinStage.Stance.BANNER
-                    : held.is(Items.GOLD_BLOCK) ? SkinStage.Stance.TROPHY
-                    : held.is(Items.CHEST) ? SkinStage.Stance.CHEST : SkinStage.Stance.BOW, motion);
         }
-        if (requestedHeld != shownHeld && (motion <= 0f || now - drawAt >= 120_000_000L)) {
+        if (requestedHeld != shownHeld && (motion <= 0f || now - drawAt >= 90_000_000L)) {
             portrait.equip(EquipmentSlot.MAINHAND, requestedHeld);
-            if (!requestedHeld.isEmpty()) UI_FX.glint(middle - size * .45f, mid + size * .15f, UiKit.ACCENT_LIGHT, motion);
+            if (!requestedHeld.isEmpty()) {
+                performGesture(requestedHeld.is(Items.DIAMOND_SWORD) ? SkinStage.Stance.GUARD
+                        : requestedHeld.is(Items.BANNER.white()) ? SkinStage.Stance.BANNER
+                        : requestedHeld.is(Items.NETHER_STAR) ? SkinStage.Stance.TROPHY
+                        : requestedHeld.is(Items.COMPARATOR) ? SkinStage.Stance.NOD : SkinStage.Stance.CHEST, motion);
+                UI_FX.glint(middle - size * .45f, mid + size * .15f, UiKit.ACCENT_LIGHT, motion);
+            }
             shownHeld = requestedHeld;
         }
         SkinStage.Act act = stage.act(motion);
@@ -143,16 +186,18 @@ final class LobbyScreen extends DuelPanel {
         UiKit.glowEllipse(graphics, middle, feet, size * .55f * contact,
                 Math.max(2f, size * .12f * contact), UiKit.alpha(0xFF000000, .62f * contact));
         UiKit.beam(graphics, middle, y + 3, bottom - 15, Math.min(28f, (right - x) * .24f),
-                UiKit.ACCENT, .13f, 0f);
-        SkinStage.renderLookingAt(graphics, x + 5, areaTop, right - 5, areaBottom, size, .0625f, portrait, yaw,
+                stageTint, .13f + .15f * stageLight, 0f);
+        stage.renderPreview(graphics, x + 5, areaTop, right - 5, areaBottom, size, .0625f, portrait, yaw,
                 mouseX, mouseY, act == null ? SkinStage.Stance.IDLE : gesture, time, act);
-        SkinStage.pedestal(graphics, middle, feet, size * .62f, UiKit.ACCENT, time, motion, true);
-        UiKit.fittedText(graphics, font, portrait.getGameProfile().name(), middle, bottom - 13, right - x - 12,
-                UiKit.ACCENT_LIGHT, true);
-        if (overStage && !stage.dragging()) {
-            UiKit.fittedText(graphics, font, "Perfil · Clic derecho: gesto", middle, y + 6, right - x - 12,
-                    UiKit.alpha(UiKit.TEXT_MUTED, .8f), true);
-        }
+        SkinStage.pedestal(graphics, middle, feet, size * .62f, stageTint, time, motion, true);
+        UiKit.fittedText(graphics, font, portrait.getGameProfile().name(), x + 11, bottom - 19,
+                Math.max(20, stageWidth / 2 - 9), UiKit.TEXT_DARK, false);
+        String link = stage.dragging() ? "Girando" : "Abrir perfil ›";
+        int chip = Math.min(stageWidth / 2 - 6, UiKit.width(font, link) + 12);
+        UiKit.round(graphics, right - chip - 7, bottom - 23, right - 7, bottom - 8, 5,
+                UiKit.mix(UiKit.WELL, stageTint, overStage ? .34f : .15f));
+        UiKit.fittedText(graphics, font, link, right - 7 - chip / 2, bottom - 19,
+                chip - 5, overStage ? UiKit.ACCENT_LIGHT : UiKit.TEXT_MUTED, true);
     }
 
     private final SkinStage stage = new SkinStage();
@@ -171,8 +216,9 @@ final class LobbyScreen extends DuelPanel {
     }
 
     @Override
-    void stageClicked() {
-        minecraft.setScreen(new EloScreen(this));
+    boolean stageClicked() {
+        TryPvPBridge.openPractice(minecraft, TryPvPBridge.Section.PROFILE);
+        return true;
     }
 
     @Override

@@ -2,9 +2,9 @@ package net.pvpduelos.client.menu;
 
 import com.google.gson.JsonObject;
 import java.util.ArrayList;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.PlayerFaceRenderer;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.pvpduelos.client.ui.RankBadge;
@@ -138,7 +138,7 @@ final class RanksScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         updateRankControls();
         int x1 = left + 12;
         int x2 = left + panelWidth - 12;
@@ -146,8 +146,15 @@ final class RanksScreen extends DuelPanel {
         int gap = 4;
         int[] chips = {x2 - 3 * chip - 2 * gap - 4, x2 - 2 * chip - gap - 4, x2 - chip - 4};
         String[] tiers = {"I", "II", "III"};
+        int tone = Mode.ALL[modeIndex].accent();
+        float flash = UiKit.lightPulse((System.nanoTime() - modeChangedAt) / 500_000_000f, UiKit.motion(minecraft));
         for (int c = 0; c < 3; c++) {
-            graphics.drawString(font, tiers[c], chips[c] + (chip - font.width(tiers[c])) / 2, top + 42, UiKit.TEXT_MUTED, false);
+            int x = chips[c];
+            if (x < x1) continue;
+            UiKit.framed(graphics, x, top + 39, x + chip, top + 53, 4,
+                    UiKit.mix(UiKit.WELL_EDGE, tone, .35f + .40f * flash), UiKit.WELL, UiKit.PANEL_SHADE);
+            UiKit.fittedText(graphics, font, tiers[c], x + chip / 2, top + 42, chip - 4,
+                    UiKit.mix(UiKit.TEXT_MUTED, tone, .55f + .35f * flash), true);
         }
         UiKit.fittedText(graphics, font, "Rango · Elo mínimo", x1 + 6, top + 42, chips[0] - x1 - 11,
                 UiKit.TEXT_MUTED, false);
@@ -218,7 +225,7 @@ final class RanksScreen extends DuelPanel {
                 int tagX = nameX + UiKit.width(font, rank.name()) + 6;
                 UiKit.framed(graphics, tagX, textY - 2, tagX + 18, textY + 9, 3, tint, UiKit.mix(UiKit.WELL, tint, .35f), UiKit.PANEL_SHADE);
                 if (minecraft.player != null) {
-                    PlayerFaceRenderer.draw(graphics, minecraft.player.getSkin(), tagX + 5, textY - 1, 8);
+                    PlayerFaceExtractor.extractRenderState(graphics, minecraft.player.getSkin(), tagX + 5, textY - 1, 8);
                 } else {
                     UiKit.fittedText(graphics, font, "TÚ", tagX + 9, textY, 16, 0xFFFFFFFF, true);
                 }

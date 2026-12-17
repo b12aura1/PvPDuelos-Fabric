@@ -3,10 +3,12 @@ package net.pvpduelos.client.hud;
 import com.google.gson.JsonObject;
 import java.lang.String;
 import java.util.Locale;
+import java.util.StringJoiner;
 import java.util.UUID;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.pvpduelos.client.menu.TryPvPBridge;
 import net.pvpduelos.client.ui.RankBadge;
 import net.pvpduelos.client.ui.UiKit;
 import net.pvpduelos.client.ui.UiParticles;
@@ -15,6 +17,7 @@ import net.pvpduelos.client.ui.UiSound;
 /** HUD de combate y tarjeta de resultado. Solo muestra lo que confirma el servidor; si dejan de llegar datos, caduca. */
 public final class CombatPresentation {
     private static final long HIDE_AFTER = 6_000_000_000L;
+    private static final String SCORE_SEPARATOR = "  –  ";
 
     private record State(String id, int revision, int remaining, String opponent,
                          boolean spectator, String camera, int teamSize, long received) {}
@@ -51,7 +54,7 @@ public final class CombatPresentation {
         }
     }
 
-    public record Result(String id, String title, int color, String opponent, String detail, RatingChange rating,
+    public record Result(String id, String title, int color, String opponent, String detail, String score, RatingChange rating,
                          int bestCombo, boolean flawless, long received) {
         public float remaining(float age) {
             float end = placement() ? PLACEMENT_LENGTH : rating == null ? 2.9f : rating.transition().isEmpty() ? 3.7f : 4.5f;
@@ -66,7 +69,17 @@ public final class CombatPresentation {
         }
 
         public int summaryHeight() {
-            return (rating == null ? 49 : 104) + (bestCombo >= 3 || flawless ? 19 : 0);
+            return bodyHeight() + (bestCombo >= 3 || flawless ? 19 : 0);
+        }
+
+        private boolean separateDetails() {
+            return !opponent.isBlank() && !detail.isBlank();
+        }
+
+        private int scoreSpace() { return score.isBlank() ? 0 : 26; }
+
+        private int bodyHeight() {
+            return (rating != null ? 104 : 49) + (separateDetails() ? 13 : 0) + scoreSpace();
         }
 
         float age() {
@@ -76,12 +89,15 @@ public final class CombatPresentation {
     private State state;
     private Result result;
     private String finishedId;
+    private final UiParticles resultParticles = new UiParticles();
     /** Resultado cuya celebración (sonido, confeti) ya se lanzó, para no repetirla al reabrir la tarjeta. */
     private String celebrated;
     private long celebratedAt;
     private String crossed;
     private long crossedAt;
     private int lastCountedElo = Integer.MIN_VALUE;
+    private long spectatorEnteredAt;
+    private long spectatorCameraChangedAt;
 
     private static String key(Result value) {
         return value.id() != null ? value.id() : value.title() + "@" + value.received();
@@ -92,15 +108,29 @@ public final class CombatPresentation {
         String id = data.get("id").getAsString();
         int revision = data.get("revision").getAsInt();
         if (id.equals(finishedId) || state != null && revision < state.revision()) return false;
+        boolean spectator = data.has("spectator") && data.get("spectator").getAsBoolean();
+        long now = System.nanoTime();
+        String camera = data.has("camera") ? data.get("camera").getAsString() : "";
+        if (spectator) {
+            if (!observing() || !id.equals(state.id())) {
+                spectatorEnteredAt = now;
+                spectatorCameraChangedAt = 0L;
+            } else if (!camera.equals(state.camera())) {
+                spectatorCameraChangedAt = now;
+            }
+        }
         state = new State(id, revision, data.get("remaining").getAsInt(),
-                data.getAsJsonObject("opponent").get("name").getAsString(),
-                data.has("spectator") && data.get("spectator").getAsBoolean(),
-                data.has("camera") ? data.get("camera").getAsString() : "",
-                data.has("teamSize") ? Math.clamp(data.get("teamSize").getAsInt(), 1, 2) : 1, System.nanoTime());
+                data.getAsJsonObject("opponent").get("name").getAsString(), spectator,
+                camera,
+                data.has("teamSize") ? Math.clamp(data.get("teamSize").getAsInt(), 1, 2) : 1, now);
         return true;
     }
 
     public void finished(JsonObject data) {
+        finished(data, false);
+    }
+
+    public void finished(JsonObject data, boolean preserveIntro) {
         String id = data.has("id") ? data.get("id").getAsString() : null;
         if (id != null && (id.equals(finishedId) || state != null && !id.equals(state.id()))) return;
         String outcome = data.get("outcome").getAsString();
@@ -116,13 +146,21 @@ public final class CombatPresentation {
             default -> UiKit.TEXT_DARK;
         };
         String mode = data.has("mode") ? data.get("mode").getAsString() : "";
-        String detail = mode.toUpperCase(Locale.ROOT);
-        if (data.has("teamSize") && data.get("teamSize").getAsInt() == 2) detail += "  ·  2 contra 2";
-        if (data.has("duration")) detail += "  ·  " + UiKit.clock(data.get("duration").getAsInt());
+        var detail = new StringJoiner("  ·  ");
+        if (!mode.isBlank()) detail.add(mode.toUpperCase(Locale.ROOT));
+        if (data.has("teamSize") && data.get("teamSize").getAsInt() == 2) detail.add("2 contra 2");
+        if (data.has("duration")) detail.add(UiKit.clock(data.get("duration").getAsInt()));
+        String score = data.has("score") ? data.get("score").getAsString().strip() : "";
+        if (score.matches("\\d{1,3}\\s*[-–:]\\s*\\d{1,3}")) {
+            score = score.replaceAll("\\s*[-–:]\\s*", SCORE_SEPARATOR);
+        }
         int bestCombo = data.has("bestCombo") ? Math.clamp(data.get("bestCombo").getAsInt(), 0, 10_000) : 0;
         boolean flawless = data.has("flawless") && data.get("flawless").getAsBoolean();
-        result = new Result(id, title, color, data.get("opponent").getAsString(), detail,
-                RatingChange.read(data), bestCombo, flawless, System.nanoTime());
+        String opponent = data.get("opponent").getAsString();
+        long received = preserveIntro && id == null && showingResult()
+                && result.id() == null && result.title().equals(title) && result.opponent().equalsIgnoreCase(opponent)
+                ? result.received() : System.nanoTime();
+        result = new Result(id, title, color, opponent, detail.toString(), score, RatingChange.read(data), bestCombo, flawless, received);
         finishedId = id;
         state = null;
     }
@@ -131,10 +169,12 @@ public final class CombatPresentation {
         state = null;
         result = null;
         finishedId = null;
+        resultParticles.clear();
     }
 
     public void clearResult() {
         result = null;
+        resultParticles.clear();
     }
 
     public Result lastResult() {
@@ -165,19 +205,40 @@ public final class CombatPresentation {
         }
     }
 
-    public void render(GuiGraphics graphics, KeyMapping menuKey) {
+    public void render(GuiGraphicsExtractor graphics, KeyMapping menuKey) {
         var client = Minecraft.getInstance();
-        if (observing() && client.screen == null) {
+        if (observing() && client.gui.screen() == null) {
             int center = graphics.guiWidth() / 2;
             String label = state.camera().isEmpty() ? "Espectador" : "Siguiendo a " + state.camera();
-            if (state.teamSize() == 2) label = "2 contra 2 · " + label;
-            label += " · " + UiKit.clock(state.remaining());
-            int half = Math.min(center - 6, UiKit.width(client.font, label) / 2 + 9);
-            if (half > 8) {
-                UiKit.well(graphics, center - half, 27, center + half, 45, 5);
-                UiKit.fittedText(graphics, client.font, label, center, 30, half * 2 - 12, UiKit.TEXT_DARK, true);
+            String time = UiKit.clock(state.remaining());
+            int timeWidth = UiKit.width(client.font, time);
+            int timerWidth = Math.max(timeWidth, UiKit.width(client.font, "00:00"));
+            int maxWidth = graphics.guiWidth() - 12;
+            if (state.teamSize() == 2) {
+                String teamLabel = "2 contra 2 · " + label;
+                if (UiKit.width(client.font, teamLabel) + timerWidth + 24 <= maxWidth) label = teamLabel;
             }
-        } else if (showingResult() && client.screen == null) {
+            int width = Math.min(maxWidth, UiKit.width(client.font, label) + timerWidth + 24);
+            if (width >= timerWidth + 22) {
+                int left = center - width / 2;
+                int right = left + width;
+                int timerX = right - timerWidth - 8;
+                float motion = UiKit.motion(client);
+                float age = (System.nanoTime() - spectatorEnteredAt) / 260_000_000f;
+                int y = 27 - Math.round(5f * motion * (1f - UiKit.ease(age)));
+                UiKit.well(graphics, left, y, right, y + 18, 5);
+                float cameraAge = (System.nanoTime() - spectatorCameraChangedAt) / 410_000_000f;
+                float cameraPulse = spectatorCameraChangedAt == 0L ? 0f : UiKit.lightPulse(cameraAge, motion);
+                int labelColor = UiKit.mix(UiKit.TEXT_DARK, UiKit.ACCENT_LIGHT, .55f * cameraPulse);
+                UiKit.fittedText(graphics, client.font, label, left + 8, y + 4, timerX - left - 14, labelColor, false);
+                graphics.fill(timerX - 4, y + 4, timerX - 3, y + 14, UiKit.WELL_EDGE);
+                boolean ending = state.remaining() <= 10;
+                int timerColor = ending ? 0xFFF3A49B : UiKit.ACCENT_LIGHT;
+                UiKit.round(graphics, timerX - 2, y + 2, right - 4, y + 16, 4,
+                        UiKit.mix(UiKit.PANEL_SHADE, timerColor, ending ? .22f : .11f));
+                graphics.text(client.font, UiKit.text(time), right - 8 - timeWidth, y + 4, timerColor, false);
+            }
+        } else if (showingResult() && client.gui.screen() == null) {
             if (result.placement()) renderPlacement(graphics, result, result.age(), menuKey);
             else renderResult(graphics, result, result.age(), menuKey);
         }
@@ -189,7 +250,7 @@ public final class CombatPresentation {
      * Revelación del rango tras la calibración: partidas que se encienden, insignia girando en silueta, destello,
      * chispas y confeti, y la insignia a color con el nombre del rango, sus marcas y el Elo contando.
      */
-    private void renderPlacement(GuiGraphics g, Result value, float age, KeyMapping menuKey) {
+    private void renderPlacement(GuiGraphicsExtractor g, Result value, float age, KeyMapping menuKey) {
         var client = Minecraft.getInstance();
         var font = client.font;
         var rating = value.rating();
@@ -299,11 +360,10 @@ public final class CombatPresentation {
             if (since >= 0f && !key.equals(revealedKey)) {
                 revealedKey = key;
                 UiSound.rankUp();
-                if (ascent) UiParticles.SHARED.ring(cx, cy, oldColor, 40, 380f, motion);
-                UiParticles.SHARED.ring(cx, cy, color, 56, 280f, motion);
-                UiParticles.SHARED.ring(cx, cy, 0xFFFFF4DC, 24, 170f, motion);
-                UiParticles.SHARED.confetti(cx - 120, cx + 120, cy - 40,
-                        new int[] {color, 0xFFFFFFFF, UiKit.mix(color, 0xFFFFFFFF, .45f), UiKit.ACCENT_LIGHT}, 90, motion);
+                if (ascent) UiParticles.SHARED.ring(cx, cy, oldColor, 14, 120f, motion);
+                UiParticles.SHARED.ring(cx, cy, color, 22, 176f, motion);
+                UiParticles.SHARED.fan(cx, cy, UiKit.mix(color, 0xFFFFE1AD, .44f), 22,
+                        (float) (-Math.PI / 2), 1.36f, 132f, motion);
             }
             if (since < .4f && motion > 0f) {
                 float phase = since / .4f;
@@ -346,8 +406,9 @@ public final class CombatPresentation {
 
     private String revealedKey;
 
-    private void renderResult(GuiGraphics graphics, Result value, float age, KeyMapping menuKey) {
-        float opacity = UiKit.ease(Math.min(age, value.remaining(age)) / .26f);
+    private void renderResult(GuiGraphicsExtractor graphics, Result value, float age, KeyMapping menuKey) {
+        float motion = UiKit.motion(Minecraft.getInstance());
+        float opacity = motion <= 0f ? 1f : UiKit.ease(Math.min(age, value.remaining(age)) / .26f);
         if (opacity < .08f) return;
         int width = graphics.guiWidth();
         int height = graphics.guiHeight();
@@ -356,33 +417,53 @@ public final class CombatPresentation {
         if (cardWidth < 90) return;
         int cardHeight = value.summaryHeight() + 17;
         int left = center - cardWidth / 2;
-        float motion = UiKit.motion(Minecraft.getInstance());
-        float arrival = UiKit.spring(age * 1.45f);
-        int top = (height - cardHeight) / 2 + Math.round(14 * motion * (1f - arrival));
-        graphics.fillGradient(0, 0, width, height, UiKit.alpha(0x700A0B10, opacity), UiKit.alpha(0xB20A0B10, opacity));
-        UiKit.vignette(graphics, width, height, .56f * opacity);
+        int safeTop = 6;
+        int safeBottom = height - 28;
+        int safeHeight = safeBottom - safeTop;
+        if (safeHeight < 28) return;
+        int anchor = (safeTop + safeBottom) / 2;
+        int top = anchor - cardHeight / 2;
+        float fit = Math.min(1f, (safeHeight - 2f) / cardHeight);
+        float entrance = UiKit.arrivalOffset(age / .53f, .33f * motion) * motion;
+        float scale = fit * (1f - .06f * (fit < 1f ? Math.max(0f, entrance) : entrance));
+        float room = Math.max(0f, safeBottom - anchor - (top + cardHeight - anchor) * scale);
+        boolean victory = "Victoria".equals(value.title());
+        boolean defeat = "Derrota".equals(value.title());
+        int atmosphere = victory ? 0xFFB08755 : defeat ? 0xFF753B47 : value.color();
+        UiKit.cinemaBackdrop(graphics, width, height, center, anchor, atmosphere, defeat ? .48f : .31f, opacity);
+        if (motion > 0f && (victory || defeat)) {
+            float light = UiKit.lightPulse(age / .84f, motion) * opacity;
+            UiKit.glowEllipse(graphics, center, anchor + (victory ? -25f : 20f),
+                    width * .40f, height * .28f, UiKit.alpha(atmosphere, light * (victory ? .30f : .22f)));
+        }
         graphics.pose().pushMatrix();
-        float fit = Math.clamp((height - 12) / (float) cardHeight, .1f, 1f);
-        UiKit.scaleAround(graphics, center, height / 2f, fit * (1f - .06f * motion * (1f - arrival)));
+        graphics.pose().translate(0f, Math.min(14f, room) * Math.max(0f, entrance));
+        UiKit.scaleAround(graphics, center, anchor, scale);
         UiKit.framed(graphics, left, top, left + cardWidth, top + cardHeight, 10,
-                UiKit.alpha(UiKit.mix(UiKit.OUTLINE, value.color(), .3f), opacity),
-                UiKit.alpha(UiKit.PANEL_LIGHT, opacity), UiKit.alpha(UiKit.PANEL_SHADE, opacity));
+                UiKit.alpha(UiKit.mix(UiKit.OUTLINE, atmosphere, .54f), opacity),
+                UiKit.alpha(UiKit.mix(0xFF161922, atmosphere, .17f), opacity), UiKit.alpha(UiKit.PANEL_SHADE, opacity));
+        UiKit.cinematicSweep(graphics, left + 6, top + 4, left + cardWidth - 6, top + cardHeight - 4,
+                value.color(), value.title().equals("Derrota") ? -1 : 1, age / .62f, motion * opacity);
         float progress = motion > 0f ? UiKit.ease((age - .35f) / 1.05f) : 1f;
         renderSummary(graphics, value, center, top, cardWidth, opacity, progress);
-        String hint = menuKey.isUnbound() ? "Jugar  /  Último duelo" : menuKey.getTranslatedKeyMessage().getString() + " · Ver resultado";
+        String hint;
+        if (TryPvPBridge.hasRematchItem(Minecraft.getInstance())) hint = "Usa el objeto de revancha";
+        else if (menuKey == null || menuKey.isUnbound()) hint = "Ve a Último duelo en el menú";
+        else hint = menuKey.getTranslatedKeyMessage().getString() + " · Abre el menú del mod";
         centered(graphics, hint, center, top + cardHeight - 14, cardWidth - 24, UiKit.TEXT_MUTED, opacity, .92f);
-        UiParticles.SHARED.tick(motion);
-        UiParticles.SHARED.renderSparks(graphics);
         graphics.pose().popMatrix();
     }
 
-    public void renderSummary(GuiGraphics graphics, Result value, int center, int top, int width, float opacity, float progress) {
+    public void renderSummary(GuiGraphicsExtractor graphics, Result value, int center, int top, int width, float opacity, float progress) {
+        if (width < 28) return;
         var rating = value.rating();
         int left = center - width / 2;
         float motion = UiKit.motion(Minecraft.getInstance());
         String key = key(value);
         long now = System.nanoTime();
-        if (progress > 0f && !key.equals(celebrated)) {
+        resultParticles.tick(motion);
+        if (!key.equals(celebrated)) {
+            resultParticles.clear();
             celebrated = key;
             celebratedAt = now;
             celebrate(value, left, top, width, motion);
@@ -390,21 +471,29 @@ public final class CombatPresentation {
         float since = key.equals(celebrated) ? (now - celebratedAt) / 1_000_000_000f : 0f;
         float pop = motion > 0f && key.equals(celebrated) ? 1f - UiKit.spring(since) : 0f;
 
-        var font = Minecraft.getInstance().font;
-        int bandHalf = Math.min(width / 2 - 12, Math.round(UiKit.width(font, value.title()) * .83f) + 34);
-        float glow = (.13f + .25f * Math.max(0f, pop)) * opacity;
-        UiKit.glowEllipse(graphics, center, top + 17, bandHalf * 1.15f, 15f, UiKit.alpha(value.color(), Math.min(1f, glow * 1.6f)));
-        centered(graphics, value.title(), center, top + 13, width - 24, value.color(), opacity, 1.65f * (1f + .35f * pop));
+        graphics.enableScissor(left + 3, top + 2, left + width - 3, top + value.summaryHeight());
+        resultParticles.renderSparks(graphics);
+        graphics.disableScissor();
+        renderOutcome(graphics, value, center, top, width, opacity, pop);
+        if (!value.score().isBlank()) drawFinalScore(graphics, value, center, top + 30, width, opacity, since, motion);
         float detail = motion > 0f ? UiKit.ease((since + .14f) / .35f) : 1f;
-        centered(graphics, value.opponent() + "  /  " + value.detail(), center,
-                top + 34 + Math.round(4f * motion * (1f - detail)),
-                width - 24, UiKit.TEXT_MUTED, opacity * detail, 1f);
+        int detailWidth = width - 24;
+        String opponent = value.opponent();
+        String context = value.detail();
+        String detailLabel = opponent.isBlank() ? context : "vs " + opponent;
+        int detailsTop = top + value.scoreSpace();
+        centered(graphics, detailLabel, center, detailsTop + 34 + Math.round(4f * motion * (1f - detail)),
+                detailWidth, UiKit.TEXT_MUTED, opacity * detail, 1f);
+        if (value.separateDetails()) {
+            centered(graphics, context, center, detailsTop + 47, detailWidth, UiKit.TEXT_DARK, opacity * detail, 1f);
+        }
         if (rating != null) {
-            graphics.fill(left + 13, top + 48, left + width - 13, top + 49, UiKit.alpha(UiKit.OUTLINE, opacity));
-            renderRating(graphics, rating, key, center, top, width, opacity, progress);
+            int ratingTop = detailsTop + (value.separateDetails() ? 13 : 0);
+            graphics.fill(left + 13, ratingTop + 48, left + width - 13, ratingTop + 49, UiKit.alpha(UiKit.OUTLINE, opacity));
+            renderRating(graphics, rating, key, center, ratingTop, width, opacity, progress);
         }
         if (value.bestCombo() >= 3 || value.flawless()) {
-            int y = top + (rating == null ? 49 : 104);
+            int y = top + value.bodyHeight();
             int half = value.bestCombo() >= 3 && value.flawless() ? Math.min(55, (width - 24) / 4) : 0;
             if (value.bestCombo() >= 3) drawMedal(graphics, "Combo ×" + value.bestCombo(),
                     center - half, y, half > 0 ? half * 2 - 4 : width - 20, value.color(), opacity, since, motion);
@@ -413,7 +502,58 @@ public final class CombatPresentation {
         }
     }
 
-    private static void drawMedal(GuiGraphics graphics, String medal, int x, int y, int available,
+    public static void renderOutcome(GuiGraphicsExtractor g, Result value, int center, int top,
+                                     int width, float opacity, float pop) {
+        boolean victory = "Victoria".equals(value.title());
+        boolean defeat = "Derrota".equals(value.title());
+        int color = value.color();
+        int side = Math.min(90, width / 2 - 9);
+        if (side >= 51 && (victory || defeat)) {
+            UiKit.glowEllipse(g, center, top + 17, side, 21f,
+                    UiKit.alpha(color, (.16f + .18f * Math.max(0f, pop)) * opacity));
+            int emblem = Math.max(31, side - 16);
+            for (int sign = -1; sign <= 1; sign += 2) {
+                int x = center + sign * emblem;
+                int lift = victory ? -5 : 5;
+                int ink = UiKit.alpha(color, .64f * opacity);
+                UiKit.line(g, x - sign * 9, top + 17 - lift, x, top + 12, 1, ink);
+                UiKit.line(g, x, top + 12, x + sign * 6, top + 17 + lift, 1, ink);
+            }
+        }
+        int budget = side >= 51 && (victory || defeat) ? Math.min(width - 22, (side - 24) * 2) : width - 22;
+        String title = victory || defeat ? value.title().toUpperCase(Locale.ROOT) : value.title();
+        centered(g, title, center, top + 10, budget, color, opacity, (victory ? 1.82f : 1.68f) + .32f * pop);
+    }
+
+    private static void drawFinalScore(GuiGraphicsExtractor g, Result value, int center, int y, int width,
+                                       float opacity, float age, float motion) {
+        int half = Math.min(61, width / 2 - 8);
+        if (half < 16) return;
+        float beat = UiKit.lightPulse(age / .54f, motion);
+        int border = UiKit.mix(UiKit.OUTLINE, value.color(), .37f + .32f * beat);
+        UiKit.framed(g, center - half, y, center + half, y + 23, 6, UiKit.alpha(border, opacity),
+                UiKit.alpha(UiKit.mix(0xFF191B22, value.color(), .09f), opacity),
+                UiKit.alpha(UiKit.PANEL_SHADE, opacity));
+        int divider = value.score().indexOf(SCORE_SEPARATOR);
+        if (divider >= 0 && half >= 29) {
+            int pocket = half - 8;
+            UiKit.roundGradient(g, center - half + 4, y + 3, center - 4, y + 19, 4,
+                    UiKit.alpha(0xFF252730, opacity), UiKit.alpha(0xFF111318, opacity));
+            UiKit.roundGradient(g, center + 4, y + 3, center + half - 4, y + 19, 4,
+                    UiKit.alpha(0xFF252730, opacity), UiKit.alpha(0xFF111318, opacity));
+            centered(g, value.score().substring(0, divider), center - half / 2, y + 5,
+                    pocket - 3, UiKit.TEXT_DARK, opacity, 1.48f + .12f * beat);
+            centered(g, value.score().substring(divider + SCORE_SEPARATOR.length()), center + half / 2, y + 5,
+                    pocket - 3, UiKit.TEXT_DARK, opacity, 1.48f + .12f * beat);
+            g.fill(center - 3, y + 11, center + 3, y + 12, UiKit.alpha(value.color(), .72f * opacity));
+        } else {
+            centered(g, value.score(), center, y + 5, 2 * half - 14, UiKit.TEXT_DARK, opacity, 1.55f + .12f * beat);
+        }
+        UiKit.fadeLine(g, center - half + 9, center + half - 9, y + 20,
+                UiKit.alpha(value.color(), (.42f + .34f * beat) * opacity), .26f, .26f);
+    }
+
+    private static void drawMedal(GuiGraphicsExtractor graphics, String medal, int x, int y, int available,
             int color, float opacity, float age, float motion) {
         float shown = motion > 0f ? UiKit.ease((age - .21f) / .29f) : 1f;
         if (available < 12 || shown <= .08f) return;
@@ -427,27 +567,43 @@ public final class CombatPresentation {
         centered(graphics, medal, x, y + 3 - lift, w - 8, color, alpha, 1f);
     }
 
-    private static void celebrate(Result value, int left, int top, int width, float motion) {
+    private void celebrate(Result value, int left, int top, int width, float motion) {
         switch (value.title()) {
             case "Victoria" -> {
                 UiSound.victory();
-                UiParticles.SHARED.confetti(left + 14, left + width - 14, top + 14,
-                        new int[] {UiKit.ACCENT_LIGHT, UiKit.ACCENT, 0xFFFFFFFF, 0xFFB3DFBC, 0xFF86AAFF, 0xFFE5A5FF}, 80, motion);
+                if (width > 28) {
+                    int color = value.color();
+                    int count = Math.clamp(width / 14, 7, 23);
+                    resultParticles.confetti(left + width * .18f, left + width * .82f, top + 15,
+                            new int[] {color, UiKit.mix(color, UiKit.PANEL_LIGHT, .35f),
+                                    UiKit.mix(color, UiKit.TEXT_DARK, .45f)}, count, motion);
+                }
             }
             case "Derrota" -> UiSound.defeat();
             default -> UiSound.neutral();
         }
     }
 
-    private void renderRating(GuiGraphics graphics, RatingChange rating, String key, int center, int top, int width,
+    private void renderRating(GuiGraphicsExtractor graphics, RatingChange rating, String key, int center, int top, int width,
             float opacity, float progress) {
         int available = width - 24;
         if (rating.elo() == null) {
             centered(graphics, "Calibración", center, top + 58, available, UiKit.TEXT_DARK, opacity, 1.1f);
-            centered(graphics, rating.games() + " / " + rating.calibration() + " partidas", center, top + 77,
+            int games = rating.calibration();
+            centered(graphics, rating.games() + " / " + games + " partidas", center, top + 77,
                     available, UiKit.TEXT_MUTED, opacity, 1f);
-            float played = Math.max(0, rating.games() - 1) + (rating.games() > 0 ? progress : 0f);
-            meter(graphics, center, top + 95, available, played / rating.calibration(), UiKit.ACCENT_LIGHT, opacity);
+            float previous = Math.max(0, rating.games() - 1);
+            float played = previous + (rating.games() > 0 ? progress : 0f);
+            int meterY = top + 95;
+            meter(graphics, center, meterY, available, played / games, previous / games, UiKit.ACCENT_LIGHT, opacity);
+            if (games <= 10 && available >= games * 5) {
+                int left = center - available / 2;
+                int divider = UiKit.alpha(UiKit.PANEL_SHADE, .72f * opacity);
+                for (int i = 1; i < games; i++) {
+                    int x = left + i * available / games;
+                    graphics.fill(x, meterY, x + 1, meterY + 4, divider);
+                }
+            }
             return;
         }
         int elo = rating.elo();
@@ -474,9 +630,12 @@ public final class CombatPresentation {
             crossedAt = now;
             if (rising) {
                 UiSound.rankUp();
-                UiParticles.SHARED.ring(center, top + 81, division.color(), 40, 170f, motion);
-                UiParticles.SHARED.confetti(center - 50, center + 50, top + 76,
-                        new int[] {division.color(), 0xFFFFFFFF, UiKit.mix(division.color(), 0xFFFFFFFF, .4f)}, 34, motion);
+                UiParticles.SHARED.ring(center, top + 81, division.color(), 18, 138f, motion);
+                int spread = Math.min(50, available / 2);
+                if (spread >= 6) {
+                    UiParticles.SHARED.confetti(center - spread, center + spread, top + 76,
+                            new int[] {division.color(), UiKit.ACCENT_LIGHT}, 13, motion);
+                }
             } else {
                 UiSound.rankDown();
             }
@@ -484,6 +643,8 @@ public final class CombatPresentation {
         String caption = changing && !showBefore ? rating.transition() + "  ·  " + division.label() : division.label();
         float ceremony = changing && !showBefore && key.equals(crossed) ? (now - crossedAt) / 1_000_000_000f : 9f;
         float scale = 1f;
+        int captionOffset = 0;
+        int captionColor = division.color();
         if (rising && ceremony < 1.6f && motion > 0f) {
             float fade = 1f - UiKit.ease(ceremony / 1.6f);
             scale = 1f + .55f * (1f - UiKit.spring(ceremony));
@@ -491,11 +652,14 @@ public final class CombatPresentation {
             int half = Math.min(available / 2, Math.round(UiKit.width(font, caption) * scale / 2f) + 10);
             UiKit.round(graphics, center - half, top + 72, center + half, top + 89, 6,
                     UiKit.alpha(division.color(), (.10f + .25f * fade) * opacity));
-            int grow = Math.round(26 * UiKit.ease(ceremony / .8f));
-            float ringAlpha = Math.max(0f, 1f - ceremony / .8f) * .8f * opacity;
+            float travel = UiKit.ease(ceremony / .8f);
+            int horizontalRoom = Math.max(0, width / 2 - half - 4);
+            int grow = Math.round(Math.min(26, horizontalRoom) * travel * motion);
+            int verticalGrow = Math.round(4f * travel * motion);
+            float ringAlpha = Math.max(0f, 1f - ceremony / .8f) * .8f * opacity * motion;
             if (ringAlpha > .02f) {
-                UiKit.outline(graphics, center - half - grow, top + 72 - grow / 3, center + half + grow, top + 89 + grow / 3,
-                        UiKit.alpha(division.color(), ringAlpha));
+                UiKit.outline(graphics, center - half - grow, top + 72 - verticalGrow,
+                        center + half + grow, top + 89 + verticalGrow, UiKit.alpha(division.color(), ringAlpha));
             }
         } else if (changing && !showBefore && rising) {
             var font = Minecraft.getInstance().font;
@@ -504,76 +668,113 @@ public final class CombatPresentation {
         } else if (!rising && ceremony < .56f && motion > 0f) {
             float settle = UiKit.ease(ceremony / .56f);
             scale = 1f - .14f * (1f - settle) * motion;
-            UiKit.glowEllipse(graphics, center, top + 81, Math.min(70f, available * .45f), 12f,
-                    UiKit.alpha(division.color(), .34f * opacity * UiKit.lightPulse(ceremony / .56f, motion)));
+            float pulse = UiKit.lightPulse(ceremony / .56f, motion);
+            captionOffset = Math.round(4f * pulse);
+            int lossColor = 0xFFE5A39C;
+            captionColor = UiKit.mix(division.color(), lossColor, .6f * pulse);
+            UiKit.glowEllipse(graphics, center, top + 81 + captionOffset, Math.min(70f, available * .45f), 12f,
+                    UiKit.alpha(lossColor, .34f * opacity * pulse));
         }
         int badgeTier = RankBadge.tierOf(division.label());
+        int captionCenter = center;
+        int captionWidth = available;
         if (badgeTier >= 0) {
             var font = Minecraft.getInstance().font;
             int textWidth = UiKit.width(font, caption);
-            float fitted = Math.min(scale, available / (float) Math.max(1, textWidth));
             float badge = 18f * Math.max(1f, scale);
-            float bx = center - textWidth * fitted / 2f - 5f - badge;
-            if (bx >= center - available / 2f) {
-                RankBadge.draw(graphics, badgeTier, bx, top + 80.5f - badge / 2f, badge,
-                        System.nanoTime() / 1_000_000_000f, 0, true, opacity);
+            int reserved = (int) Math.ceil(badge) + 5;
+            if (textWidth + reserved <= available) {
+                captionWidth -= reserved;
+                captionCenter += reserved / 2;
+                float fitted = Math.min(scale, captionWidth / (float) Math.max(1, textWidth));
+                float bx = captionCenter - textWidth * fitted / 2f - reserved;
+                RankBadge.draw(graphics, badgeTier, bx, top + 80.5f + captionOffset - badge / 2f, badge,
+                        now / 1_000_000_000f, 0, true, opacity);
             }
         }
-        centered(graphics, caption, center, top + 77, available, division.color(), opacity, scale);
+        centered(graphics, caption, captionCenter, top + 77 + captionOffset, captionWidth, captionColor, opacity, scale);
         if (division.target() > division.minimum()) {
-            float fill = (elo - division.minimum()) / (float) (division.target() - division.minimum());
-            meter(graphics, center, top + 95, available, fill, division.color(), opacity);
+            float span = division.target() - division.minimum();
+            float fill = (elo - division.minimum()) / span;
+            float previous = delta == null ? fill : ((long) rating.elo() - delta - division.minimum()) / span;
+            meter(graphics, center, top + 95, available, fill, previous, division.color(), opacity);
         }
     }
 
-    /** Elo grande y, a su derecha, una cápsula con el cambio (+18 en verde, -14 en rojo) que rebota al terminar. */
-    private static void renderEloLine(GuiGraphics graphics, int elo, Integer delta, float progress, int center, int y,
+    /** Elo grande y, a su derecha, una cápsula con el cambio (+18 en verde, -14 en rojo) que se asienta al terminar. */
+    private static void renderEloLine(GuiGraphicsExtractor graphics, int elo, Integer delta, float progress, int center, int y,
             int available, float opacity) {
         var font = Minecraft.getInstance().font;
-        var eloText = UiKit.text(UiKit.score(elo) + " Elo");
+        String eloLabel = UiKit.score(elo) + " Elo";
+        var eloText = UiKit.text(eloLabel);
         String chip = delta == null ? null : (delta > 0 ? "+" : "") + UiKit.score(delta);
         int chipColor = delta == null ? UiKit.TEXT_DARK : delta < 0 ? 0xFFE5A39C : delta > 0 ? 0xFFB3DFBC : UiKit.TEXT_DARK;
         int chipWidth = chip == null ? 0 : UiKit.width(font, chip) + 12;
-        float scale = Math.min(1.5f, Math.max(.5f, (available - chipWidth - 8) / (float) Math.max(1, font.width(eloText))));
-        int eloWidth = Math.round(font.width(eloText) * scale);
-        int total = eloWidth + (chip == null ? 0 : 7 + chipWidth);
+        int gap = chip == null ? 0 : 7;
+        int eloBudget = available - chipWidth - gap;
+        int measuredElo = Math.max(1, font.width(eloText));
+        if (eloBudget < measuredElo * .75f) {
+            String compact = chip == null ? eloLabel : eloLabel + " (" + chip + ")";
+            centered(graphics, compact, center, y, available, UiKit.TEXT_DARK, opacity, 1f);
+            return;
+        }
+        float scale = Math.min(1.5f, eloBudget / (float) measuredElo);
+        int eloWidth = Math.min(eloBudget, Math.round(measuredElo * scale));
+        int total = eloWidth + gap + chipWidth;
         int x = center - total / 2;
         graphics.pose().pushMatrix();
         UiKit.scaleAround(graphics, x, y + 4, scale);
-        graphics.drawString(font, eloText, x, y, UiKit.alpha(UiKit.TEXT_DARK, opacity), false);
+        graphics.text(font, eloText, x, y, UiKit.alpha(UiKit.TEXT_DARK, opacity), false);
         graphics.pose().popMatrix();
         if (chip == null) return;
         int chipX = x + eloWidth + 7;
-        float bounce = progress >= 1f ? 1f : .92f;
+        float remaining = 1f - Math.clamp(progress, 0f, 1f);
+        float settle = remaining * remaining;
         graphics.pose().pushMatrix();
-        graphics.pose().translate(0f, 6f * (1f - progress));
-        UiKit.scaleAround(graphics, chipX + chipWidth / 2f, y + 4, bounce);
+        graphics.pose().translate(0f, 5f * settle);
+        UiKit.scaleAround(graphics, chipX + chipWidth / 2f, y + 4, 1f - .08f * settle);
         UiKit.framed(graphics, chipX, y - 3, chipX + chipWidth, y + 11, 5,
                 UiKit.alpha(UiKit.mix(UiKit.OUTLINE, chipColor, .6f), opacity),
                 UiKit.alpha(UiKit.mix(UiKit.PANEL_LIGHT, chipColor, .22f), opacity),
                 UiKit.alpha(UiKit.mix(UiKit.PANEL_SHADE, chipColor, .08f), opacity));
-        graphics.drawCenteredString(font, UiKit.text(chip), chipX + chipWidth / 2, y, UiKit.alpha(chipColor, opacity));
+        graphics.centeredText(font, UiKit.text(chip), chipX + chipWidth / 2, y, UiKit.alpha(chipColor, opacity));
         graphics.pose().popMatrix();
     }
 
-    private static void meter(GuiGraphics graphics, int center, int y, int width, float progress, int color, float opacity) {
+    private static void meter(GuiGraphicsExtractor graphics, int center, int y, int width, float progress, float previous,
+            int color, float opacity) {
+        if (width < 1) return;
         int left = center - width / 2;
-        UiKit.round(graphics, left, y, left + width, y + 4, 2, UiKit.alpha(UiKit.WELL_EDGE, opacity));
+        int right = left + width;
+        UiKit.round(graphics, left, y, right, y + 4, 2, UiKit.alpha(UiKit.WELL_EDGE, opacity));
         int filled = Math.round(width * Math.clamp(progress, 0f, 1f));
-        UiKit.round(graphics, left, y, left + filled, y + 4, 2, UiKit.alpha(color, opacity));
-        if (filled > 3) {
-            UiKit.round(graphics, left + filled - 4, y - 2, left + filled + 2, y + 6, 2, UiKit.alpha(color, .30f * opacity));
-            graphics.fill(left + filled - 2, y, left + filled, y + 4, UiKit.alpha(0xFFFFFFFF, .75f * opacity));
+        int end = left + filled;
+        int highlight = UiKit.mix(color, UiKit.TEXT_DARK, .28f);
+        if (filled > 0) {
+            UiKit.roundGradient(graphics, left, y, end, y + 4, 2,
+                    UiKit.alpha(highlight, opacity), UiKit.alpha(UiKit.mix(color, UiKit.PANEL_SHADE, .24f), opacity));
+        }
+        int oldEnd = left + Math.round(width * Math.clamp(previous, 0f, 1f));
+        if (oldEnd != end) {
+            boolean gained = end > oldEnd;
+            int changeColor = gained ? highlight : 0xFFE5A39C;
+            UiKit.round(graphics, Math.min(oldEnd, end), y + 1, Math.max(oldEnd, end), y + 3, 1,
+                    UiKit.alpha(changeColor, opacity * (gained ? .85f : .52f)));
+        }
+        if (filled >= 5 && end < right) {
+            UiKit.round(graphics, end - 4, y - 1, Math.min(end + 2, right), y + 5, 2,
+                    UiKit.alpha(color, .27f * opacity));
+            graphics.fill(end - 2, y + 1, end, y + 3, UiKit.alpha(highlight, opacity));
         }
     }
 
-    private static void centered(GuiGraphics graphics, String label, int x, int y, int width, int color, float opacity, float scale) {
+    private static void centered(GuiGraphicsExtractor graphics, String label, int x, int y, int width, int color, float opacity, float scale) {
         var font = Minecraft.getInstance().font;
         var text = UiKit.text(label);
         float fitted = Math.min(scale, width / (float) Math.max(1, font.width(text)));
         graphics.pose().pushMatrix();
         UiKit.scaleAround(graphics, x, y, fitted);
-        graphics.drawCenteredString(font, text, x, y, UiKit.alpha(color, opacity));
+        graphics.centeredText(font, text, x, y, UiKit.alpha(color, opacity));
         graphics.pose().popMatrix();
     }
 }

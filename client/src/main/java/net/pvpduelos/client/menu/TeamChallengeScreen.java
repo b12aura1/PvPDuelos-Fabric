@@ -1,9 +1,9 @@
 package net.pvpduelos.client.menu;
 
 import java.util.List;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.PlayerFaceRenderer;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.pvpduelos.client.menu.ProfileScreen.ProfileTab;
@@ -31,10 +31,10 @@ final class TeamChallengeScreen extends DuelPanel {
         int y = top + 121;
         action("Atrás", this::onClose, x, y, width);
         decline = action("Declinar", () -> answer(false), x + width + 5, y, width);
-        duoStats = action("Mi dúo", () -> minecraft.setScreen(new ProfileScreen(this, ProfileTab.SEASON, true)),
+        duoStats = action("Mi dúo", () -> minecraft.gui.setScreen(new ProfileScreen(this, ProfileTab.SEASON, true)),
                 x + width + 5, y, width);
         confirm = action("Confirmar", () -> answer(true), x + 2 * (width + 5), y, width);
-        challenge = action("Nuevo reto", () -> minecraft.setScreen(new SendChallengeScreen(this, true)),
+        challenge = action("Nuevo reto", () -> minecraft.gui.setScreen(new SendChallengeScreen(this, true)),
                 x + 2 * (width + 5), y, width);
         updateButtons(Session.activeTeamChallenge());
         request("pvpduelos party equipos");
@@ -80,7 +80,7 @@ final class TeamChallengeScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         if (waitingSince != 0 && System.nanoTime() - waitingSince >= 4_000_000_000L) {
             waitingSince = 0;
             feedback = "Sin respuesta. Consultando el reto…";
@@ -102,16 +102,25 @@ final class TeamChallengeScreen extends DuelPanel {
         UiKit.fittedText(graphics, font, status, center, top + 106, available, UiKit.TEXT_MUTED, true);
     }
 
-    private void renderSide(GuiGraphics graphics, List<TeamMember> side, String label, int color, int x, int y, int width) {
+    private void renderSide(GuiGraphicsExtractor graphics, List<TeamMember> side, String label, int color, int x, int y, int width) {
         UiKit.framed(graphics, x, y, x + width, y + 58, 7,
                 UiKit.mix(UiKit.OUTLINE, color, .33f), UiKit.mix(UiKit.PANEL_LIGHT, color, .13f), UiKit.PANEL_SHADE);
+        UiKit.cinematicSweep(graphics, x + 4, y + 2, x + width - 4, y + 55,
+                color, x < left + panelWidth / 2 ? 1 : -1, seconds() / .52f, UiKit.motion(minecraft) * .48f);
         UiKit.fittedText(graphics, font, label, x + 7, y + 5, width - 14, color, false);
+        int segment = (width - 18) / 2;
+        for (int i = 0; i < 2 && segment >= 6; i++) {
+            int start = x + 7 + i * (segment + 4);
+            boolean ready = i < side.size() && side.get(i).ready();
+            UiKit.round(graphics, start, y + 53, start + segment, y + 55, 1,
+                    ready ? color : UiKit.WELL_EDGE);
+        }
         for (int i = 0; i < side.size(); i++) {
             TeamMember member = side.get(i);
             var connection = minecraft.getConnection();
             var info = connection == null || width < 87 ? null : Players.playerInfo(member.name());
             int row = y + 20 + i * 18;
-            if (info != null) PlayerFaceRenderer.draw(graphics, info.getSkin(), x + 7, row - 1, 12);
+            if (info != null) PlayerFaceExtractor.extractRenderState(graphics, info.getSkin(), x + 7, row - 1, 12);
             int textX = x + (info == null ? 7 : 23);
             int right = x + width - 7;
             if (member.ready()) {

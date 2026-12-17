@@ -4,20 +4,20 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.pvpduelos.client.ClientSettings;
 
 /**
  * Partículas 2D de los menús. Hay dos capas: polvo luminoso que flota detrás de los widgets y chispas que salen
  * al pulsar, dibujadas encima con una estela según su velocidad (motion blur). Es un sistema compartido por
  * todos los paneles, así que las chispas de un clic siguen animándose en la pantalla siguiente.
- * Con «Efectos de pantalla» a 0 no se genera nada.
+ * Las partículas respetan los ajustes de movimiento y calidad del mod.
  */
 public final class UiParticles {
     /** Sistema común a menús y tarjeta de resultado. */
     public static final UiParticles SHARED = new UiParticles();
-    private static final int MAX_DUST = 34;
-    private static final int MAX_SPARKS = 260;
+    private static final int MAX_DUST = 15;
+    private static final int MAX_SPARKS = 112;
 
     /**
      * Clase de partícula: cada efecto usa la suya para que se vea como lo que representa (polvo que se asienta, humo
@@ -65,11 +65,16 @@ public final class UiParticles {
     }
 
     private int budget(int count) {
-        float share = performanceShare();
-        return Math.max(1, Math.round(count * share));
+        long now = System.nanoTime();
+        if (now - last > 500_000_000L) {
+            clear();
+            last = now;
+        }
+        float share = effectsBudget();
+        return count <= 0 ? 0 : Math.max(1, Math.round(count * share * .62f));
     }
 
-    private float performanceShare() {
+    float effectsBudget() {
         var window = Minecraft.getInstance().getWindow();
         float area = window.getGuiScaledWidth() * (float) window.getGuiScaledHeight();
         float resolution = Math.clamp((float) Math.sqrt(area / (480f * 270f)), .55f, 1f);
@@ -159,17 +164,17 @@ public final class UiParticles {
         if (!ClientSettings.particles()) motion = 0f;
         if (motion <= 0f || x2 - x1 < 40 || y2 - y1 < 45) return;
         dustClock += frame;
-        if (dustClock < .09f || dust.size() >= Math.max(1f, MAX_DUST * motion * performanceShare())) return;
+        if (dustClock < .18f || dust.size() >= Math.max(1f, MAX_DUST * motion * effectsBudget())) return;
         dustClock = 0f;
         var random = ThreadLocalRandom.current();
         Particle p = new Particle();
         p.x = x1 + 8 + random.nextFloat() * (x2 - x1 - 16);
         p.y = y1 + 40 + random.nextFloat() * (y2 - y1 - 44);
-        p.vx = (random.nextFloat() - .5f) * 5f;
-        p.vy = -3f - random.nextFloat() * 7f;
+        p.vx = (random.nextFloat() - .5f) * 6f;
+        p.vy = -4f - random.nextFloat() * 5f;
         p.maxLife = 2.6f + random.nextFloat() * 2.4f;
         p.depth = random.nextFloat();
-        p.size = p.depth > .54f ? 2f : 1f;
+        p.size = .8f + 1.2f * p.depth;
         p.vx *= .55f + p.depth;
         p.vy *= .55f + p.depth;
         p.drag = .2f;
@@ -185,11 +190,11 @@ public final class UiParticles {
         for (int i = 0; i < count && sparks.size() < MAX_SPARKS; i++) {
             Particle p = new Particle();
             double angle = random.nextDouble() * Math.PI * 2;
-            float speed = 55f + random.nextFloat() * 120f;
+            float speed = 43f + random.nextFloat() * 77f;
             p.x = x;
             p.y = y;
             p.vx = (float) Math.cos(angle) * speed;
-            p.vy = (float) Math.sin(angle) * speed - 25f;
+            p.vy = (float) Math.sin(angle) * speed * .66f - 15f;
             p.maxLife = .35f + random.nextFloat() * .4f;
             p.size = random.nextFloat() < .3f ? 2f : 1f;
             p.drag = 5.5f;
@@ -210,13 +215,13 @@ public final class UiParticles {
             p.y = y + random.nextFloat() * 6f;
             p.vx = (random.nextFloat() - .5f) * 90f;
             p.vy = -70f - random.nextFloat() * 120f;
-            p.maxLife = 1.6f + random.nextFloat() * 1.1f;
+            p.maxLife = .7f + random.nextFloat() * .55f;
             p.size = 2f;
             p.drag = 1.8f;
             p.gravity = 150f;
             p.spin = 6f + random.nextFloat() * 10f;
             p.confetti = true;
-            p.color = palette[random.nextInt(palette.length)];
+            p.color = UiKit.mix(palette[random.nextInt(palette.length)], 0xFFFFE3BC, .26f);
             sparks.add(p);
         }
     }
@@ -237,7 +242,29 @@ public final class UiParticles {
             p.maxLife = .7f + random.nextFloat() * .3f;
             p.size = i % 3 == 0 ? 2f : 1f;
             p.drag = 3.2f;
-            p.color = i % 4 == 0 ? 0xFFFFF6E0 : color;
+            p.color = i % 4 == 0 ? UiKit.mix(color, 0xFFFFF6E0, .56f) : color;
+            sparks.add(p);
+        }
+    }
+
+    public void fan(float x, float y, int color, int count, float direction, float angle, float speed, float motion) {
+        if (motion <= 0f || !ClientSettings.particles()) return;
+        var random = ThreadLocalRandom.current();
+        count = budget(Math.round(count * motion));
+        for (int i = 0; i < count && sparks.size() < MAX_SPARKS; i++) {
+            float t = (i + .5f) / count - .5f;
+            double heading = direction + t * angle + (random.nextFloat() - .5f) * .12f;
+            float thrust = speed * (.58f + random.nextFloat() * .42f);
+            Particle p = new Particle();
+            p.x = x;
+            p.y = y;
+            p.vx = (float) Math.cos(heading) * thrust;
+            p.vy = (float) Math.sin(heading) * thrust;
+            p.drag = 4.4f;
+            p.gravity = 38f;
+            p.size = .8f + random.nextFloat() * .85f;
+            p.maxLife = .31f + random.nextFloat() * .27f;
+            p.color = color;
             sparks.add(p);
         }
     }
@@ -330,102 +357,91 @@ public final class UiParticles {
 
     /** Brillo pequeño al pasar el ratón por un icono. */
     public void glint(float x, float y, int color, float motion) {
-        burst(x, y, color, 5, motion * .8f);
+        emit(Kind.SPARK, x, y, color, 3, 9f, motion);
     }
 
-    public void renderDust(GuiGraphics g) {
-        boolean depthEffects = ClientSettings.quality() != ClientSettings.Quality.LOW;
+    public void renderDust(GuiGraphicsExtractor g) {
+        renderDust(g, 1f);
+    }
+
+    /** Soft point with a concentrated core at fractional GUI coordinates. */
+    public static void mote(GuiGraphicsExtractor g, float x, float y, float size, int color, float opacity) {
+        if (opacity <= .02f || size <= 0f) return;
+        float radius = Math.max(2f, size * 2.4f);
+        UiKit.glow(g, x, y, radius, UiKit.alpha(color, opacity * .61f));
+        UiKit.glow(g, x, y, Math.max(2f, radius * .52f),
+                UiKit.alpha(UiKit.mix(color, 0xFFFFF3DA, .46f), opacity * .68f));
+    }
+
+    /** Two faces of a rotating fragment. */
+    public static void facet(GuiGraphicsExtractor g, float x, float y, float size, float angle, int color, float opacity) {
+        if (opacity <= .02f || size <= 0f) return;
+        g.pose().pushMatrix();
+        g.pose().translate(x, y);
+        g.pose().rotate(angle);
+        g.pose().scale(size / 4f, size / 4f);
+        int upper = UiKit.alpha(UiKit.mix(color, 0xFFFFF4E1, .56f), opacity);
+        int lower = UiKit.alpha(color, opacity * .66f);
+        g.fill(-3, -1, 1, 0, upper);
+        g.fill(-4, 0, 4, 1, upper);
+        g.fill(-2, 1, 3, 2, lower);
+        g.fill(0, 2, 2, 3, lower);
+        g.pose().popMatrix();
+    }
+
+    public static void streak(GuiGraphicsExtractor g, float x, float y, float vx, float vy,
+                              float maxLength, int color, float opacity) {
+        if (opacity <= .02f || maxLength < 2f) return;
+        float speed = (float) Math.hypot(vx, vy);
+        if (speed < .1f) return;
+        float length = Math.clamp(speed * .046f, 2f, maxLength);
+        g.pose().pushMatrix();
+        g.pose().translate(x, y);
+        g.pose().rotate((float) Math.atan2(vy, vx));
+        g.pose().scale(length / 8f, .24f);
+        UiKit.glow(g, -4, 0, 5f, UiKit.alpha(color, opacity * .78f));
+        g.pose().popMatrix();
+    }
+
+    public void renderDust(GuiGraphicsExtractor g, float intensity) {
+        if (intensity < .02f || dust.isEmpty() || !ClientSettings.particles()) return;
         for (Particle p : dust) {
             float t = p.life / p.maxLife;
-            float fade = Math.min(1f, Math.min(t * 4f, (1f - t) * 2.5f));
-            float twinkle = .75f + .25f * (float) Math.sin(p.life * 6 + p.x);
-            int c = UiKit.alpha(p.color, (.19f + .27f * p.depth) * fade * twinkle);
-            int px = Math.round(p.x);
-            int py = Math.round(p.y);
-            int s = Math.round(p.size);
-            if (depthEffects && p.depth < .30f) {
-                UiKit.glow(g, p.x + .5f, p.y + .5f, 3.2f, UiKit.alpha(p.color, .16f * fade));
-            } else {
-                g.fill(px, py, px + s, py + s, c);
-                if (depthEffects && p.depth > .85f) {
-                    UiKit.glow(g, p.x + 1f, p.y + 1f, 5f, UiKit.alpha(p.color, .22f * fade * twinkle));
-                }
-            }
+            float fade = UiKit.ease(t / .30f) * (1f - UiKit.ease((t - .50f) / .50f)) * intensity;
+            float twinkle = .82f + .18f * (float) Math.sin(p.life * 3f + p.depth * 7f);
+            int color = UiKit.mix(p.color, 0xFFFFCD8C, .25f);
+            mote(g, p.x, p.y, p.size, color, (.19f + .27f * p.depth) * fade * twinkle);
         }
     }
 
-    public void renderSparks(GuiGraphics g) {
+    public void renderSparks(GuiGraphicsExtractor g) {
+        if (sparks.isEmpty() || !ClientSettings.particles()) return;
+        boolean trails = ClientSettings.quality() != ClientSettings.Quality.LOW && effectsBudget() > .42f;
         for (Particle p : sparks) {
             float t = p.life / p.maxLife;
-            float fade = 1f - t * t;
+            float fade = (1f - UiKit.settle(t)) * UiKit.ease(t / .075f);
             if (p.confetti) {
-                // Papel girando: el ancho oscila entre 1 y 3 px y el tono se oscurece al ponerse de canto.
-                float turn = (float) Math.sin(p.life * p.spin + p.x * .1f);
-                int w = 1 + Math.round(Math.abs(turn) * 2f);
-                int px = Math.round(p.x);
-                int py = Math.round(p.y);
-                int c = UiKit.mix(p.color, 0xFF000000, .35f * (1f - Math.abs(turn)));
-                g.fill(px - w / 2, py, px - w / 2 + w, py + 3, UiKit.alpha(c, Math.min(1f, (1f - t) * 2.5f)));
+                facet(g, p.x, p.y, 1.6f, p.life * p.spin + p.x * .07f, p.color, fade * .84f);
                 continue;
             }
-            if (p.kind != Kind.SPARK) {
-                renderKind(g, p, t);
-                continue;
+            switch (p.kind) {
+                case DUST -> mote(g, p.x, p.y, .8f + t * p.size, p.color, .46f * fade);
+                case SMOKE -> UiKit.glowEllipse(g, p.x, p.y, p.size * (1.2f + t * 2.2f),
+                        p.size * (1f + t * 1.3f), UiKit.alpha(p.color, .29f * fade));
+                case DROP -> {
+                    if (trails) streak(g, p.x, p.y, p.vx, p.vy, 7f, p.color, fade * .55f);
+                    mote(g, p.x, p.y, 1.05f, p.color, fade * .62f);
+                }
+                case PORTAL -> {
+                    float twinkle = .76f + .24f * (float) Math.sin(p.life * 9f + p.cx);
+                    mote(g, p.x, p.y, p.size * (.95f - .35f * t), p.color, twinkle * fade);
+                }
+                case SHARD -> facet(g, p.x, p.y, p.size, p.life * p.spin + p.x * .08f, p.color, fade);
+                case SPARK -> {
+                    if (trails) streak(g, p.x, p.y, p.vx, p.vy, 12f, p.color, .65f * fade);
+                    mote(g, p.x, p.y, p.size * .68f, p.color, .86f * fade);
+                }
             }
-            int s = Math.round(p.size);
-            float exposure = Math.min(.036f, p.life);
-            float tailX = p.x - p.vx * exposure;
-            float tailY = p.y - p.vy * exposure;
-            float half = s / 2f;
-            if (Math.abs(p.x - tailX) + Math.abs(p.y - tailY) > 1.2f) {
-                UiKit.line(g, tailX + half, tailY + half, p.x + half, p.y + half, s, UiKit.alpha(p.color, .4f * fade));
-            }
-            int px = Math.round(p.x);
-            int py = Math.round(p.y);
-            g.fill(px, py, px + s, py + s, UiKit.alpha(p.color, .95f * fade));
-        }
-    }
-
-    private static void renderKind(GuiGraphics g, Particle p, float t) {
-        int px = Math.round(p.x);
-        int py = Math.round(p.y);
-        switch (p.kind) {
-            case DUST -> {
-                int s = Math.round(p.size);
-                g.fill(px, py, px + s, py + s, UiKit.alpha(p.color, .85f * (1f - t * t)));
-            }
-            case SMOKE -> {
-                float radius = p.size * (1f + 2.2f * t);
-                UiKit.glow(g, p.x, p.y, radius * 2.2f, UiKit.alpha(p.color, .32f * (1f - t)));
-            }
-            case DROP -> {
-                // Gota alargada en la dirección de caída.
-                float a = 1f - t * t;
-                float exposure = Math.min(.02f, p.life);
-                float tailX = p.x - Math.clamp(p.vx * exposure, -3f, 3f);
-                float tailY = p.y - Math.clamp(p.vy * exposure, -4f, 4f);
-                UiKit.line(g, tailX, tailY, p.x, p.y, 1, UiKit.alpha(p.color, .55f * a));
-                g.fill(px, py, px + 1, py + 1, UiKit.alpha(p.color, a));
-            }
-            case PORTAL -> {
-                float twinkle = .6f + .4f * (float) Math.sin(p.life * 22f + p.cx);
-                int s = Math.round(p.size);
-                float a = Math.min(1f, (1f - t) * 2f) * twinkle;
-                g.fill(px, py, px + s, py + s, UiKit.alpha(p.color, a));
-                if (s > 1) UiKit.glow(g, p.x + .5f, p.y + .5f, 4f, UiKit.alpha(p.color, .35f * a));
-            }
-            case SHARD -> {
-                // Triángulo fino que gira: se dibuja como dos trazos cortos según el ángulo.
-                float angle = p.life * p.spin;
-                float len = p.size + 1f;
-                float cx = (float) Math.cos(angle) * len;
-                float cy = (float) Math.sin(angle) * len;
-                float a = Math.min(1f, (1f - t) * 2.5f);
-                int c = UiKit.alpha(p.color, .9f * a * (.55f + .45f * Math.abs((float) Math.sin(angle * 1.7f))));
-                UiKit.line(g, p.x - cx, p.y - cy, p.x + cx, p.y + cy, 1, c);
-                UiKit.line(g, p.x + cx, p.y + cy, p.x - cy * .5f, p.y + cx * .5f, 1, UiKit.alpha(c, .6f));
-            }
-            default -> {}
         }
     }
 

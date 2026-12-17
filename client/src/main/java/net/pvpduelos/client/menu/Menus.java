@@ -26,24 +26,18 @@ public final class Menus {
         Session.menuKey = key;
         ScreenEvents.AFTER_INIT.register((client, screen, width, height) -> {
             if (screen instanceof OptionsScreen) {
-                Screens.getButtons(screen).add(Button.builder(Component.literal("PvP Duelos…"),
-                        button -> client.setScreen(new SettingsScreen(screen))).bounds(width - 94, 6, 88, 20).build());
+                Screens.getWidgets(screen).add(Button.builder(Component.literal("PvP Duelos…"),
+                        button -> client.gui.setScreen(new SettingsScreen(screen))).bounds(width - 94, 6, 88, 20).build());
             }
             if (NOTICE_SCREENS.add(screen)) {
-                ScreenEvents.afterRender(screen).register((shown, graphics, mouseX, mouseY, delta) ->
-                        Session.NOTICES.render(graphics, Session.inDuel()));
+                ScreenEvents.afterForeground(screen).register((shown, graphics, mouseX, mouseY, delta) ->
+                        Session.NOTICES.render(graphics, Session.inDuel(), false));
             }
         });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            ServerBridge.replaceServerMenu(client);
             while (key.consumeClick()) {
-                if (client.player == null || client.screen != null || client.hasSingleplayerServer()) continue;
-                if (!Session.compatibleServer) {
-                    client.player.displayClientMessage(Component.literal("PvPDuelos no está disponible en este servidor."), true);
-                    continue;
-                }
-                Screen screen = screenForCurrentState();
-                if (screen != null) client.setScreen(screen);
+                if (client.player == null || client.gui.screen() != null || client.hasSingleplayerServer()) continue;
+                if (TryPvPBridge.canOpenHome(client)) client.gui.setScreen(new LobbyScreen());
             }
         });
         HudElementRegistry.attachElementAfter(VanillaHudElements.BOSS_BAR,
@@ -59,24 +53,11 @@ public final class Menus {
                         Session.COMBAT.render(graphics, key);
                         Session.LOBBY_PRESENTATION.render(graphics);
                     }
-                    if (Minecraft.getInstance().screen == null) Session.NOTICES.render(graphics, Session.inDuel());
+                    if (Minecraft.getInstance().gui.screen() == null) {
+                        boolean queueVisible = !Session.LOBBY_PRESENTATION.queueLabel().isEmpty();
+                        Session.NOTICES.render(graphics, Session.inDuel(), queueVisible);
+                    }
                 });
     }
 
-    /** Lo que abre la tecla depende de lo que esté pasando: duelo, cola, editor, reto pendiente o el lobby. */
-    private static Screen screenForCurrentState() {
-        var versus = Session.versus;
-        if (versus != null && versus.preparing() && !versus.expired()) return null;
-        var combat = Session.COMBAT;
-        var duel = combat.currentDuel();
-        if (Session.restoreStatus != Session.RestoreStatus.NONE) return new RecoveryScreen();
-        if (duel != null) return new ActiveDuelControls(duel, false);
-        if (combat.observing()) return new SpectatorControls();
-        if (!Session.LOBBY_PRESENTATION.queueLabel().isEmpty()) return new ActiveQueueScreen();
-        if (Session.editingMode != null) return new ArenaEditor(Session.editingMode);
-        if (combat.showingResult()) return new ResultScreen(combat.lastResult(), new LobbyScreen());
-        var challenge = Session.challengeOffer;
-        if (challenge != null && challenge.secondsLeft() > 0) return new ChallengeScreen(new LobbyScreen());
-        return new LobbyScreen();
-    }
 }

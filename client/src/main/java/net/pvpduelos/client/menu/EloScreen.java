@@ -6,7 +6,7 @@ import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
 import net.pvpduelos.client.menu.ProfileScreen.ProfileTab;
@@ -38,13 +38,13 @@ final class EloScreen extends DuelPanel {
         // Pestañas: este resumen reúne perfil, Elo y rangos; temporada e historial siguen a un clic.
         int tw = (inner - 3 * 5) / 4;
         markTab(action("Resumen", () -> {}, left + 12, top + 42, tw));
-        action("Temporada", () -> minecraft.setScreen(new ProfileScreen(this, ProfileTab.SEASON)), left + 12 + (tw + 5), top + 42, tw);
-        action("Historial", () -> minecraft.setScreen(new ProfileScreen(this, ProfileTab.HISTORY)), left + 12 + 2 * (tw + 5), top + 42, tw);
-        action("Rangos", () -> minecraft.setScreen(new RanksScreen(this)), left + 12 + 3 * (tw + 5), top + 42, tw);
+        action("Temporada", () -> minecraft.gui.setScreen(new ProfileScreen(this, ProfileTab.SEASON)), left + 12 + (tw + 5), top + 42, tw);
+        action("Historial", () -> minecraft.gui.setScreen(new ProfileScreen(this, ProfileTab.HISTORY)), left + 12 + 2 * (tw + 5), top + 42, tw);
+        action("Rangos", () -> minecraft.gui.setScreen(new RanksScreen(this)), left + 12 + 3 * (tw + 5), top + 42, tw);
         int footer = top + panelHeight - 24;
         int bw = (inner - 5) / 2;
         action("Atrás", this::onClose, left + 12, footer, bw);
-        action("Clasificación", () -> minecraft.setScreen(new FeatureModes(FeatureModes.Feature.LEADERBOARD, this)), left + 17 + bw, footer, bw);
+        action("Clasificación", () -> minecraft.gui.setScreen(new FeatureModes(FeatureModes.Feature.LEADERBOARD, this)), left + 17 + bw, footer, bw);
         request("pvpduelos perfil");
     }
 
@@ -73,20 +73,20 @@ final class EloScreen extends DuelPanel {
     }
 
     /** Texto grande con sombra de color. */
-    private void big(GuiGraphics g, String text, float x, float y, float scale, int color, boolean centered) {
+    private void big(GuiGraphicsExtractor g, String text, float x, float y, float scale, int color, boolean centered) {
         var label = NUMERIC.matcher(text).matches() ? UiKit.scoreText(text) : UiKit.text(text);
         float w = font.width(label) * scale;
         float left = centered ? x - w / 2f : x;
         g.pose().pushMatrix();
         g.pose().translate(left, y);
         g.pose().scale(scale, scale);
-        g.drawString(font, label, 1, 1, UiKit.alpha(UiKit.mix(color, 0xFF000000, .6f), .8f), false);
-        g.drawString(font, label, 0, 0, color, false);
+        g.text(font, label, 1, 1, UiKit.alpha(UiKit.mix(color, 0xFF000000, .6f), .8f), false);
+        g.text(font, label, 0, 0, color, false);
         g.pose().popMatrix();
     }
 
     @Override
-    void renderContent(GuiGraphics g, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
         hoverX = mouseX;
         hoverY = mouseY;
         int x = left + 12;
@@ -122,13 +122,10 @@ final class EloScreen extends DuelPanel {
         UiKit.framed(g, x, y, right, y + heroH, 8, UiKit.mix(UiKit.OUTLINE, accent, .45f),
                 UiKit.mix(UiKit.PANEL_LIGHT, accent, .12f), UiKit.PANEL_SHADE);
         UiKit.sheen(g, x + 1, y + 1, right - 1, y + heroH / 2, 7, accent, .12f);
-        if (motion > 0f) {
-            float sweep = (time * .25f) % 1.6f - .3f;
-            g.enableScissor(x + 1, y + 1, right - 1, y + heroH - 1);
-            UiKit.glowEllipse(g, x + sweep * (right - x), y + heroH / 2f, 50f, 40f, UiKit.alpha(0xFFFFFFFF, .05f));
-            g.disableScissor();
-        }
-        float badge = 50f;
+        UiKit.cinematicSweep(g, x + 4, y + 3, right - 4, y + heroH - 3, accent, 1, time / .62f, motion * .64f);
+        boolean wide = right - x >= 315;
+        boolean showRing = wins + losses + draws > 0 && right - x >= 210;
+        float badge = right - x >= 165 ? 50f : 30f;
         float bx = x + 10;
         float by = y + (heroH - badge) / 2f;
         float pulse = motion > 0f ? .5f + .5f * (float) Math.sin(time * 2f) : .5f;
@@ -139,24 +136,29 @@ final class EloScreen extends DuelPanel {
             UiIcon.draw(g, "elo", bx + 9, by + 9, badge - 18);
         }
         int textX = Math.round(bx + badge + 12);
+        int textRight = right - (showRing ? wide ? 116 : 64 : 8);
+        int usable = Math.max(1, textRight - textX);
         if (bestRank != null) {
             int bestColor = UiKit.mix(UiKit.TEXT_DARK, accent, .35f);
-            UiKit.rolling(g, font, counted(bestElo, 0), textX, y + 10, 2.6f, bestColor,
+            float scale = Math.min(2.6f, usable / (float) Math.max(1, UiKit.rollingWidth(font, bestElo, 1f) + 16));
+            UiKit.rolling(g, font, counted(bestElo, 0), textX, y + 10, scale, bestColor,
                     UiKit.alpha(UiKit.mix(bestColor, 0xFF000000, .6f), .8f));
-            int numberW = UiKit.rollingWidth(font, bestElo, 2.6f);
-            UiKit.fittedText(g, font, "ELO", textX + numberW + 5, y + 22, 30, UiKit.alpha(accent, .9f), false);
+            int numberW = UiKit.rollingWidth(font, bestElo, scale);
+            UiKit.fittedText(g, font, "ELO", textX + numberW + 4, y + 22, usable - numberW - 4,
+                    UiKit.alpha(accent, .9f), false);
             UiKit.fittedText(g, font, bestRank.get("label").getAsString() + "  ·  mejor modo: " + best.name(),
-                    textX, y + 40, right - textX - 120, accent, false);
+                    textX, y + 40, usable, accent, false);
         } else {
-            big(g, "Sin rango", textX, y + 14, 2f, UiKit.TEXT_DARK, false);
+            if (usable >= 92) big(g, "Sin rango", textX, y + 14, 2f, UiKit.TEXT_DARK, false);
+            else UiKit.fittedText(g, font, "Sin rango", textX, y + 22, usable, UiKit.TEXT_DARK, false);
             UiKit.fittedText(g, font, "Juega " + Session.calibrationGames + " partidas Ranked en un modo para calibrar.",
-                    textX, y + 40, right - textX - 120, UiKit.TEXT_MUTED, false);
+                    textX, y + 40, usable, UiKit.TEXT_MUTED, false);
         }
         int total = wins + losses + draws;
         float ringX = right - 34;
         float ringY = y + heroH / 2f;
         float grow = motion > 0f ? UiKit.ease((time - .2f) / .8f) : 1f;
-        if (total > 0) {
+        if (showRing) {
             float w = wins / (float) total * grow;
             float l = losses / (float) total * grow;
             float d = draws / (float) total * grow;
@@ -165,8 +167,10 @@ final class EloScreen extends DuelPanel {
             UiKit.fittedText(g, font, Math.round(100f * wins / total * grow) + "%", Math.round(ringX), Math.round(ringY) - 8, 34,
                     0xFF9FD5AC, true);
             UiKit.fittedText(g, font, "victorias", Math.round(ringX), Math.round(ringY) + 2, 34, UiKit.TEXT_MUTED, true);
-            UiKit.fittedText(g, font, wins + " V  " + losses + " D  " + draws + " E", Math.round(ringX) - 70, Math.round(ringY) - 4, 60,
-                    UiKit.TEXT_MUTED, true);
+            if (wide) {
+                UiKit.fittedText(g, font, wins + " V  " + losses + " D  " + draws + " E", Math.round(ringX) - 64,
+                        Math.round(ringY) - 4, 44, UiKit.TEXT_MUTED, true);
+            }
         }
         int gridTop = y + heroH + 8;
         int columns = right - x >= 420 ? 3 : 2;
@@ -183,7 +187,7 @@ final class EloScreen extends DuelPanel {
         }
     }
 
-    private void renderModeCard(GuiGraphics g, Mode mode, JsonObject st, int x, int y, int w, int h, int order,
+    private void renderModeCard(GuiGraphicsExtractor g, Mode mode, JsonObject st, int x, int y, int w, int h, int order,
             float time, float motion) {
         JsonObject rank = st != null && st.get("rank") instanceof JsonObject r ? r : null;
         boolean calibrated = st != null && st.has("calibrated") && st.get("calibrated").getAsBoolean();

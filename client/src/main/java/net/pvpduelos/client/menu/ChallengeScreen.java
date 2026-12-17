@@ -1,6 +1,6 @@
 package net.pvpduelos.client.menu;
 
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.core.UUIDUtil;
@@ -28,7 +28,7 @@ final class ChallengeScreen extends DuelPanel {
         accept = action("Aceptar", () -> respond("aceptar"), left + 12, row, width);
         reject = action("Rechazar", () -> respond("rechazar"), left + 18 + width, row, width);
         action("Atrás", this::onClose, left + 12, row + 27, width);
-        action("Enviar reto", () -> minecraft.setScreen(new SendChallengeScreen(this)),
+        action("Enviar reto", () -> minecraft.gui.setScreen(new SendChallengeScreen(this)),
                 left + 18 + width, row + 27, width);
         if (wide && self == null) self = new Portrait(minecraft.level, minecraft.player.getGameProfile());
     }
@@ -38,6 +38,8 @@ final class ChallengeScreen extends DuelPanel {
     private Mode weaponMode;
     private Portrait self;
     private Portrait rival;
+    private final SkinStage selfStage = new SkinStage();
+    private final SkinStage rivalStage = new SkinStage();
     private String rivalName;
 
     private void respond(String action) {
@@ -59,7 +61,7 @@ final class ChallengeScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         int center = left + panelWidth / 2;
         boolean valid = Session.challengeOffer != null && Session.challengeOffer.secondsLeft() > 0;
         accept.active = valid;
@@ -84,6 +86,8 @@ final class ChallengeScreen extends DuelPanel {
         }
         UiKit.framed(graphics, x1, y1, x2, y2, 8, UiKit.mix(UiKit.OUTLINE, mode.accent(), .55f),
                 UiKit.mix(UiKit.PANEL_LIGHT, mode.accent(), .12f), UiKit.PANEL_SHADE);
+        UiKit.cinematicSweep(graphics, x1 + 4, y1 + 4, x2 - 4, y2 - 4, mode.accent(), 1,
+                seconds() / .58f, UiKit.motion(minecraft) * .65f);
         UiKit.glow(graphics, x1 + 34, (y1 + y2) / 2f, 40f, UiKit.alpha(mode.accent(), .25f));
         ModeEmblem.draw(graphics, mode.command(), x1 + 12, (y1 + y2) / 2f - 22, 44);
         int textX = x1 + 66;
@@ -104,13 +108,14 @@ final class ChallengeScreen extends DuelPanel {
     }
 
     /** Versión ancha: tu skin y la del rival enfrentadas, con el modo, el «VS» y la cuenta atrás en medio. */
-    private void renderVersus(GuiGraphics g, ChallengeOffer offer, Mode mode, int x1, int y1, int x2, int y2,
+    private void renderVersus(GuiGraphicsExtractor g, ChallengeOffer offer, Mode mode, int x1, int y1, int x2, int y2,
             int mouseX, int mouseY) {
         int accent = mode.accent();
         float motion = UiKit.motion(minecraft);
         float time = seconds();
         UiKit.framed(g, x1, y1, x2, y2, 8, UiKit.mix(UiKit.OUTLINE, accent, .55f), UiKit.mix(0xFF1D1E23, accent, .08f), UiKit.PANEL);
         UiKit.stageGlow(g, x1, y1, x2, y2, accent, 1f);
+        UiKit.cinematicSweep(g, x1 + 5, y1 + 4, x2 - 5, y2 - 4, accent, 1, time / .58f, motion * .68f);
         int middle = (x1 + x2) / 2;
         int size = Math.min(34, (y2 - y1 - 26) / 2);
         float mid = (y1 + 8 + y2 - 16) / 2f;
@@ -128,10 +133,17 @@ final class ChallengeScreen extends DuelPanel {
         SkinStage.pedestal(g, leftCenter, feet, size * .55f, accent, time, motion, false);
         SkinStage.pedestal(g, rightCenter, feet, size * .55f, 0xFFF08A8A, time, motion, false);
         float sway = (float) Math.sin(time * .8f) * 4f * motion;
-        SkinStage.render(g, x1 + 4, y1 + 4, x1 + third, y2 - 16, size, .0625f, self, -28f + sway, .3f, 0f,
-                SkinStage.stanceFor(mode.command()), time);
-        SkinStage.render(g, x2 - third, y1 + 4, x2 - 4, y2 - 16, size, .0625f, other, 28f - sway, -.3f, 0f,
-                SkinStage.stanceFor(mode.command()), time + 1.3f);
+        float cameraTurn = 18f * (1f - UiKit.settle(time / .50f)) * motion;
+        boolean inside = mouseY >= y1 && mouseY < y2;
+        var ready = SkinStage.stanceFor(mode.command());
+        var selfGesture = selfStage.react(self, SkinStage.Stance.GUARD, SkinStage.Stance.NOD,
+                inside && mouseX >= x1 && mouseX < x1 + third, motion);
+        var challenge = rivalStage.react(other, SkinStage.Stance.NOD, SkinStage.Stance.GUARD,
+                inside && mouseX >= x2 - third && mouseX < x2, motion);
+        SkinStage.render(g, x1 + 4, y1 + 4, x1 + third, y2 - 16, size, .0625f, self, -28f + sway - cameraTurn, .3f, 0f,
+                selfGesture == null ? ready : selfStage.act, time, selfGesture);
+        SkinStage.render(g, x2 - third, y1 + 4, x2 - 4, y2 - 16, size, .0625f, other, 28f - sway + cameraTurn, -.3f, 0f,
+                challenge == null ? ready : rivalStage.act, time + 1.3f, challenge);
         SkinStage.pedestal(g, leftCenter, feet, size * .55f, accent, time, motion, true);
         SkinStage.pedestal(g, rightCenter, feet, size * .55f, 0xFFF08A8A, time, motion, true);
         UiKit.fittedText(g, font, minecraft.player.getGameProfile().name(), leftCenter, y2 - 12, third - 8, UiKit.TEXT_DARK, true);

@@ -5,9 +5,9 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
-import net.minecraft.client.gui.components.PlayerFaceRenderer;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.sounds.SoundManager;
@@ -39,6 +39,7 @@ final class StandingsScreen extends DuelPanel {
     private Button refresh;
     private int podium;
     private final Map<String, Portrait> podiumPortraits = new HashMap<>();
+    private final SkinStage[] podiumStages = {new SkinStage(), new SkinStage(), new SkinStage()};
     private int lastGlint = -1;
 
     StandingsScreen(Mode mode, Screen parent) {
@@ -114,7 +115,7 @@ final class StandingsScreen extends DuelPanel {
         }
 
         @Override
-        protected void renderContents(GuiGraphics g, int mouseX, int mouseY, float delta) {
+        protected void extractContents(GuiGraphicsExtractor g, int mouseX, int mouseY, float delta) {
             float h = hover.update(isHoveredOrFocused());
             if (hover.entered(isHovered())) UiSound.hover();
             boolean selected = filter == index;
@@ -180,7 +181,7 @@ final class StandingsScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         var board = Session.STANDINGS.get(key());
         var rows = board == null ? null : board.rows();
         boolean waiting = board == null && System.nanoTime() - requestedAt < 3_000_000_000L;
@@ -193,7 +194,8 @@ final class StandingsScreen extends DuelPanel {
         if (next != null) next.active = page < last;
         if (jumpToSelf != null) {
             int position = board == null ? 0 : board.position();
-            jumpToSelf.active = position > 0 && position <= rows.size() && (position - 1) / rowsPerPage != page;
+            jumpToSelf.active = rows != null && position > 0 && position <= rows.size()
+                    && (position - 1) / rowsPerPage != page;
         }
         if (rows == null || rows.isEmpty()) {
             String status = rows == null ? (waiting ? "Cargando clasificación…" : "El servidor no envió la clasificación.")
@@ -206,8 +208,13 @@ final class StandingsScreen extends DuelPanel {
             return;
         }
         if (podium > 0) renderPodium(graphics, rows, x1, x2, top + 62, mouseX, mouseY);
+        int boardTop = top + ROWS_START + podium;
+        UiKit.cinematicSweep(graphics, x1 + 4, boardTop, x2 - 4,
+                Math.min(boardTop + rowsPerPage * ROW_STEP, top + panelHeight - FOOTER_SPACE),
+                filter == 0 ? UiKit.ACCENT : Mode.ALL[filter - 1].accent(), 1,
+                (System.nanoTime() - board.updatedAt()) / 540_000_000f, UiKit.motion(minecraft) * .52f);
         if (last > 0) {
-            graphics.drawCenteredString(font, UiKit.text((page + 1) + " / " + (last + 1)),
+            graphics.centeredText(font, UiKit.text((page + 1) + " / " + (last + 1)),
                     (x1 + x2) / 2, top + panelHeight - 37, UiKit.TEXT_MUTED);
         }
         if (board.position() >= 0) {
@@ -264,22 +271,22 @@ final class StandingsScreen extends DuelPanel {
             if (i < 3) {
                 UiKit.glow(graphics, x1 + 11, y + rowHeight / 2f, 11f, UiKit.alpha(place, .3f));
                 UiKit.round(graphics, x1 + 2, y + 2, x1 + 20, y + rowHeight - 2, 3, UiKit.mix(UiKit.WELL, place, .4f));
-                graphics.drawCenteredString(font, Integer.toString(i + 1), x1 + 11, y + (rowHeight - 8) / 2, 0xFFFFFFFF);
+                graphics.centeredText(font, Integer.toString(i + 1), x1 + 11, y + (rowHeight - 8) / 2, 0xFFFFFFFF);
             } else {
                 UiKit.round(graphics, x1 + 2, y + 2, x1 + 20, y + rowHeight - 2, 3, UiKit.mix(UiKit.WELL, place, .13f));
-                graphics.drawCenteredString(font, Integer.toString(i + 1), x1 + 11, y + (rowHeight - 8) / 2, place);
+                graphics.centeredText(font, Integer.toString(i + 1), x1 + 11, y + (rowHeight - 8) / 2, place);
             }
             int textY = y + (rowHeight - 9) / 2;
             int nameX = x1 + 26;
             var info = connection == null ? null : Players.playerInfo(row.player());
             if (info != null) {
-                PlayerFaceRenderer.draw(graphics, info.getSkin(), nameX, y + (rowHeight - 9) / 2, 9);
+                PlayerFaceExtractor.extractRenderState(graphics, info.getSkin(), nameX, y + (rowHeight - 9) / 2, 9);
                 nameX += 13;
             }
             String elo = UiKit.score(enter >= 1f ? row.elo() : Math.round(row.elo() * enter));
             var eloText = UiKit.text(elo);
             int eloX = x2 - 6 - font.width(eloText);
-            graphics.drawString(font, eloText, eloX, textY, i < 3 ? place : UiKit.TEXT_MUTED, false);
+            graphics.text(font, eloText, eloX, textY, i < 3 ? place : UiKit.TEXT_MUTED, false);
             int movement = board.changes().getOrDefault(row.player(), 0);
             int eloEdge = eloX;
             if (movement != 0 && x2 - x1 >= 190) {
@@ -296,7 +303,7 @@ final class StandingsScreen extends DuelPanel {
             int tier = filter != 0 && !label.isEmpty() ? RankBadge.tierOf(label) : -1;
             boolean showLabel = !label.isEmpty() && labelX - nameX >= 40;
             if (showLabel) {
-                graphics.drawString(font, labelText, labelX, textY, accent, false);
+                graphics.text(font, labelText, labelX, textY, accent, false);
                 if (tier >= 0 && labelX - 14 - nameX >= 40) {
                     RankBadge.draw(graphics, tier, labelX - 14, y + (rowHeight - 12) / 2f, 12, time, 0, false);
                     labelX -= 14;
@@ -319,7 +326,7 @@ final class StandingsScreen extends DuelPanel {
     }
 
     /** Podio de los tres primeros: pedestales oro, plata y bronce con la skin de cada jugador encima. */
-    private void renderPodium(GuiGraphics g, List<Standing> rows, int x1, int x2, int y0, int mouseX, int mouseY) {
+    private void renderPodium(GuiGraphicsExtractor g, List<Standing> rows, int x1, int x2, int y0, int mouseX, int mouseY) {
         int[] medals = {0xFFFFD362, 0xFFD3DEE9, 0xFFE3A071};
         int[] heights = {32, 25, 19};
         int[] sizes = {25, 21, 21};
@@ -353,8 +360,13 @@ final class StandingsScreen extends DuelPanel {
             if (portrait != null && rise > 4) {
                 float mid = pTop - size * .96f;
                 float yaw = (s - 1) * -18f + (float) Math.sin(time * .8 + s) * 6f * motion;
+                SkinStage stage = podiumStages[place];
+                boolean focused = Math.abs(mouseX - px) < w / 2 && mouseY >= mid - size && mouseY < base;
+                var entry = place == 0 ? SkinStage.Stance.CHEER : place == 1 ? SkinStage.Stance.CLAP : SkinStage.Stance.BOW;
+                var act = stage.react(portrait, entry, place == 0 ? SkinStage.Stance.TROPHY : SkinStage.Stance.WAVE, focused, motion);
                 SkinStage.render(g, px - w / 2, Math.round(mid - size * 1.25f), px + w / 2, Math.round(mid + size * 1.25f),
-                        size, .0625f, portrait, yaw, -(mouseX - px) / 60f, -(mouseY - mid) / 60f, SkinStage.Stance.IDLE, time + s);
+                        size, .0625f, portrait, yaw, -(mouseX - px) / 60f, -(mouseY - mid) / 60f,
+                        act == null ? SkinStage.Stance.IDLE : stage.act, time + s, act);
             }
             if (place == 0 && portrait != null && rise > 4) {
                 float bob = motion > 0f ? (float) Math.sin(time * 2.2f) * 1.5f : 0f;

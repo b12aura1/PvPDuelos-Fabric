@@ -1,26 +1,45 @@
 plugins {
-    id 'net.fabricmc.fabric-loom-remap' version "${loom_version}"
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
 }
 base.archivesName = 'pvp-duelos-fabric'
-version = '0.58.2'
+version = '0.59.4+mc.26.3'
 repositories {
     mavenCentral()
     maven {
-        url = uri('https://repo.redlance.org/public')
-        content {
-            includeGroup 'com.zigythebird.playeranim'
-            includeGroup 'com.zigythebird'
-        }
+        url = uri('https://api.modrinth.com/maven')
+        content { includeGroup 'maven.modrinth' }
+    }
+}
+configurations {
+    oneConfigDistribution {
+        canBeConsumed = false
+        transitive = false
     }
 }
 dependencies {
     minecraft "com.mojang:minecraft:${minecraft_version}"
-    mappings loom.officialMojangMappings()
-    modImplementation "net.fabricmc:fabric-loader:${loader_version}"
-    modImplementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
-    modImplementation 'com.zigythebird.playeranim:PlayerAnimationLibFabric:1.1.11+mc.1.21.11'
+    implementation "net.fabricmc:fabric-loader:${loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${fabric_api_version}"
+    compileOnly 'maven.modrinth:modmenu:l3vdx2pJ'
+    oneConfigDistribution 'maven.modrinth:oneconfig:bLwmVvHA'
+    implementation 'maven.modrinth:player-animation-library:fN0Xg4Uq'
+}
+
+// The OneConfig distribution ships the settings API as nested jars.
+def unpackOneConfigApi = tasks.register('unpackOneConfigApi', Sync) {
+    from({ zipTree(configurations.oneConfigDistribution.singleFile) }) {
+        include 'META-INF/jars/config-1.11.2.jar', 'META-INF/jars/config-impl-1.11.2.jar'
+    }
+    into layout.buildDirectory.dir('oneconfig-api')
+}
+dependencies {
+    compileOnly files(unpackOneConfigApi.map { task ->
+        fileTree(task.destinationDir) { include '**/*.jar' }
+    })
 }
 processResources {
     inputs.property 'version', project.version
     filesMatching('fabric.mod.json') { expand version: project.version }
+    exclude 'assets/pvpduelos/textures/gui/icons/**'
+    exclude 'assets/pvpduelos/textures/gui/modes/**'
 }

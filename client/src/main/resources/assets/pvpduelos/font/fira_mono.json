@@ -1,0 +1,18 @@
+{
+  "providers": [
+    {
+      "size": 10,
+      "type": "ttf",
+      "file": "pvpduelos:fira_mono.ttf",
+      "oversample": 4,
+      "shift": [
+        0,
+        0
+      ]
+    },
+    {
+      "id": "minecraft:default",
+      "type": "reference"
+    }
+  ]
+}

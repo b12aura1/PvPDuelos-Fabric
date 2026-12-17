@@ -1,12 +1,13 @@
 package net.pvpduelos.client.ui;
 
 import java.text.NumberFormat;
-import java.util.HashMap;
+import java.util.EnumMap;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.renderer.RenderPipelines;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.FontDescription;
@@ -15,17 +16,21 @@ import net.pvpduelos.client.ClientSettings;
 
 /** Primitivas de dibujo con esquinas redondeadas y una única curva de animación compartida. */
 public final class UiKit {
-    private static final FontDescription ARENA_FONT = new FontDescription.Resource(
-            Identifier.fromNamespaceAndPath("pvpduelos", "arena"));
+    private static final Map<ClientSettings.MenuFont, FontDescription> MENU_FONTS =
+            new EnumMap<>(ClientSettings.MenuFont.class);
+    static {
+        for (var font : ClientSettings.MenuFont.values()) {
+            MENU_FONTS.put(font, new FontDescription.Resource(Identifier.parse(font.resource)));
+        }
+    }
     /** Cifras de marcador (segmentos biselados); el resto cae en la fuente arena. */
     private static final FontDescription SCORE_FONT = new FontDescription.Resource(
             Identifier.fromNamespaceAndPath("pvpduelos", "score"));
-    private static final Map<String, Component> SCORE_TEXTS = new HashMap<>();
+    private static final Map<String, Component> SCORE_TEXTS = textCache(256);
 
     public static Component scoreText(String text) {
         Component cached = SCORE_TEXTS.get(text);
         if (cached != null) return cached;
-        if (SCORE_TEXTS.size() > 256) SCORE_TEXTS.clear();
         cached = Component.literal(text).withStyle(style -> style.withFont(SCORE_FONT));
         SCORE_TEXTS.put(text, cached);
         return cached;
@@ -44,7 +49,7 @@ public final class UiKit {
      * Número de marcador con efecto de rodillo: cada cifra gira hacia la siguiente como un cuentakilómetros mientras
      * {@code value} avanza (las unidades ruedan continuas; las decenas solo al pasar de 9 a 0).
      */
-    public static void rolling(GuiGraphics g, Font font, float value, float x, float y, float scale, int color, int shadow) {
+    public static void rolling(GuiGraphicsExtractor g, Font font, float value, float x, float y, float scale, int color, int shadow) {
         float v = Math.max(0f, value);
         int digits = digitsOf(v);
         int advance = font.width(scoreText("0"));
@@ -65,8 +70,8 @@ public final class UiKit {
                 if (Math.abs(dy) >= line) continue;
                 g.pose().pushMatrix();
                 g.pose().translate(i * advance, dy);
-                g.drawString(font, scoreText(glyph), 1, 1, shadow, false);
-                g.drawString(font, scoreText(glyph), 0, 0, color, false);
+                g.text(font, scoreText(glyph), 1, 1, shadow, false);
+                g.text(font, scoreText(glyph), 0, 0, color, false);
                 g.pose().popMatrix();
             }
         }
@@ -132,28 +137,43 @@ public final class UiKit {
     }
 
     public static float motion(Minecraft client) {
-        float intensity = client.options.screenEffectScale().get().floatValue();
-        float scaled = intensity * ClientSettings.motion().factor;
-        return scaled > .05f ? Math.clamp(scaled, 0f, 1f) : 0f;
+        return ClientSettings.motion().factor;
+    }
+
+    public static float menuMotion(Minecraft client) {
+        return ClientSettings.transition() == ClientSettings.MenuTransition.INSTANT ? 0f : motion(client);
+    }
+
+    public static float menuOffset(float phase, float strength) {
+        return arrivalOffset(phase, ClientSettings.transition().recoil * strength) * strength;
     }
 
     /**
      * Los menús piden cientos de textos por fotograma, casi siempre los mismos: se guardan el componente con la fuente
-     * y su ancho (caché acotada; se vacía sola al llenarse).
+     * y su ancho en cachés acotadas que conservan primero los textos usados recientemente.
      */
-    private static final Map<String, Component> TEXTS = new HashMap<>();
-    private static final Map<String, Integer> WIDTHS = new HashMap<>();
+    private static final Map<String, Component> TEXTS = textCache(1024);
+    private static final Map<String, Integer> WIDTHS = textCache(1024);
+
+    private static <K, V> Map<K, V> textCache(int capacity) {
+        return new LinkedHashMap<K, V>(16, .75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<K, V> eldest) {
+                return size() > capacity;
+            }
+        };
+    }
 
     public static Component text(String text) {
         Component cached = TEXTS.get(text);
         if (cached != null) return cached;
-        if (TEXTS.size() > 1024) {
-            TEXTS.clear();
-            WIDTHS.clear();
-        }
-        cached = Component.literal(text).withStyle(style -> style.withFont(ARENA_FONT));
+        cached = fontSample(text, ClientSettings.menuFont());
         TEXTS.put(text, cached);
         return cached;
+    }
+
+    public static Component fontSample(String label, ClientSettings.MenuFont font) {
+        return Component.literal(label).withStyle(style -> style.withFont(MENU_FONTS.get(font)));
     }
 
     /** Ancho del texto con la fuente de los menús (en caché). */
@@ -166,47 +186,60 @@ public final class UiKit {
     }
 
     /** Tras recargar recursos (cambio de fuente o de escala), los anchos guardados dejan de valer. */
+    private static int fontRevision;
+
+    public static int fontRevision() {
+        return fontRevision;
+    }
+
     public static void clearTextCache() {
+        fontRevision++;
         TEXTS.clear();
         WIDTHS.clear();
         FITS.clear();
     }
 
     private static final float MIN_TEXT_SCALE = .72f;
-    private static final Map<String, String> FITS = new HashMap<>();
+    private record Fit(String label, int width) {}
+    private static final Map<Fit, String> FITS = textCache(512);
 
     /** El texto más largo que cabe en {@code maxWidth} acabando en «…» (búsqueda binaria; resultado en caché). */
     private static String ellipsize(Font font, String label, float maxWidth) {
-        String key = label + '\u0000' + (int) maxWidth;
+        Fit key = new Fit(label, (int) maxWidth);
         String cached = FITS.get(key);
         if (cached != null) return cached;
         int lo = 0;
-        int hi = label.length();
+        int hi = label.codePointCount(0, label.length());
         while (lo < hi) {
             int mid = (lo + hi + 1) / 2;
-            String candidate = label.substring(0, mid).stripTrailing() + "…";
-            if (font.width(Component.literal(candidate).withStyle(style -> style.withFont(ARENA_FONT))) <= maxWidth) lo = mid;
+            String candidate = label.substring(0, label.offsetByCodePoints(0, mid)).stripTrailing() + "…";
+            if (font.width(fontSample(candidate, ClientSettings.menuFont())) <= maxWidth) lo = mid;
             else hi = mid - 1;
         }
-        String result = lo <= 0 ? "…" : label.substring(0, lo).stripTrailing() + "…";
-        if (FITS.size() > 512) FITS.clear();
+        String result = lo <= 0 ? "…" : label.substring(0, label.offsetByCodePoints(0, lo)).stripTrailing() + "…";
         FITS.put(key, result);
         return result;
     }
 
-    public static void fittedText(GuiGraphics graphics, Font font, String label, int x, int y, int width, int color, boolean centered) {
+    public static void fittedText(GuiGraphicsExtractor graphics, Font font, String label, int x, int y, int width, int color, boolean centered) {
         if (width <= 0 || label.isEmpty()) return;
         String shown = label;
+        int textWidth = width(font, label);
         // Por debajo del 72 % la letra ya no se lee: los textos largos se cortan con «…» en lugar de encogerse más.
         // Los cortos (números, siglas) siguen encogiéndose para no perder información.
-        if (label.length() > 6 && width(font, label) * MIN_TEXT_SCALE > width) shown = ellipsize(font, label, width / MIN_TEXT_SCALE);
+        if (label.length() > 6 && textWidth * MIN_TEXT_SCALE > width) {
+            shown = ellipsize(font, label, width / MIN_TEXT_SCALE);
+            textWidth = width(font, shown);
+        }
         var caption = text(shown);
-        float scale = Math.min(1f, width / (float) Math.max(1, width(font, shown)));
-        graphics.pose().pushMatrix();
-        scaleAround(graphics, x, y + 4, scale);
-        if (centered) graphics.drawCenteredString(font, caption, x, y, color);
-        else graphics.drawString(font, caption, x, y, color, false);
-        graphics.pose().popMatrix();
+        boolean scaled = textWidth > width;
+        if (scaled) {
+            graphics.pose().pushMatrix();
+            scaleAround(graphics, x, y + 4, width / (float) textWidth);
+        }
+        if (centered) graphics.centeredText(font, caption, x, y, color);
+        else graphics.text(font, caption, x, y, color, false);
+        if (scaled) graphics.pose().popMatrix();
     }
 
     private static double inset(int r, int row) {
@@ -214,7 +247,7 @@ public final class UiKit {
         return r - Math.sqrt(Math.max(0, r * r - dy * dy));
     }
 
-    public static void round(GuiGraphics g, int x1, int y1, int x2, int y2, int r, int color) {
+    public static void round(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, int r, int color) {
         roundGradient(g, x1, y1, x2, y2, r, color, color);
     }
 
@@ -222,10 +255,19 @@ public final class UiKit {
      * Estilo angular de shooter competitivo: las «esquinas redondeadas» se dibujan como cortes en diagonal
      * arriba a la izquierda y abajo a la derecha. Con false vuelve el estilo redondeado.
      */
-    private static final boolean ANGULAR = true;
+    private static final boolean ANGULAR = false;
+    private static final Identifier PANEL_MASK = Identifier.fromNamespaceAndPath("pvpduelos", "textures/gui/panel_mask.png");
+    private static final int PANEL_CORNER = 64;
+    private static final int PANEL_MASK_SIZE = 3 * PANEL_CORNER;
 
     /** Rectángulo con esquinas (cortadas o redondeadas) y degradado vertical; ninguna fila se pinta dos veces. */
-    public static void roundGradient(GuiGraphics g, int x1, int y1, int x2, int y2, int r, int top, int bottom) {
+    public static void roundGradient(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, int r, int top, int bottom) {
+        if (x2 <= x1 || y2 <= y1 || ((top | bottom) >>> 24) == 0) return;
+        if (r <= 0) {
+            if (top == bottom) g.fill(x1, y1, x2, y2, top);
+            else g.fillGradient(x1, y1, x2, y2, top, bottom);
+            return;
+        }
         // Se dibuja en píxeles reales de pantalla: cortes y curvas suaves en vez de escalones de interfaz.
         int k = guiScale();
         if (k <= 1) {
@@ -238,22 +280,25 @@ public final class UiKit {
         g.pose().popMatrix();
     }
 
-    private static void roundGradientRaw(GuiGraphics g, int x1, int y1, int x2, int y2, int r, int top, int bottom) {
+    private static void roundGradientRaw(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, int r, int top, int bottom) {
         int h = y2 - y1;
-        if (h <= 0 || x2 <= x1) return;
+        if (h <= 0 || x2 <= x1 || ((top | bottom) >>> 24) == 0) return;
+        boolean flat = top == bottom;
         r = Math.max(0, Math.min(r, Math.min((x2 - x1) / 2, h / 2)));
         if (ANGULAR) {
             for (int i = 0; i < r; i++) {
                 int cut = r - i;
-                int upper = mix(top, bottom, (i + .5f) / h);
+                int upper = flat ? top : mix(top, bottom, (i + .5f) / h);
                 g.fill(x1 + cut, y1 + i, x2, y1 + i + 1, upper);
                 g.fill(x1 + cut - 1, y1 + i, x1 + cut, y1 + i + 1, alpha(upper, .45f));
-                int lower = mix(top, bottom, (h - i - .5f) / h);
+                int lower = flat ? top : mix(top, bottom, (h - i - .5f) / h);
                 g.fill(x1, y2 - 1 - i, x2 - cut, y2 - i, lower);
                 g.fill(x2 - cut, y2 - 1 - i, x2 - cut + 1, y2 - i, alpha(lower, .45f));
             }
             if (h - 2 * r > 0) {
-                g.fillGradient(x1, y1 + r, x2, y2 - r, mix(top, bottom, (float) r / h), mix(top, bottom, (float) (h - r) / h));
+                if (flat) g.fill(x1, y1 + r, x2, y2 - r, top);
+                else g.fillGradient(x1, y1 + r, x2, y2 - r,
+                        mix(top, bottom, (float) r / h), mix(top, bottom, (float) (h - r) / h));
             }
             return;
         }
@@ -267,7 +312,7 @@ public final class UiKit {
         }
     }
 
-    private static void cornerRow(GuiGraphics g, int x1, int x2, int y, double inset, int color) {
+    private static void cornerRow(GuiGraphicsExtractor g, int x1, int x2, int y, double inset, int color) {
         int edge = (int) Math.ceil(inset);
         g.fill(x1 + edge, y, x2 - edge, y + 1, color);
         float coverage = (float) (edge - inset);
@@ -278,13 +323,61 @@ public final class UiKit {
     }
 
     /** Tarjeta con borde: el relleno interior va encima del borde, un píxel hacia dentro. */
-    public static void framed(GuiGraphics g, int x1, int y1, int x2, int y2, int r, int border, int top, int bottom) {
-        round(g, x1, y1, x2, y2, r, border);
-        roundGradient(g, x1 + 1, y1 + 1, x2 - 1, y2 - 1, Math.max(0, r - 1), top, bottom);
+    public static void framed(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, int r, int border, int top, int bottom) {
+        var theme = ClientSettings.menuTheme();
+        if (theme != ClientSettings.MenuTheme.BLACK_GOLD) {
+            r = Math.round(r * theme.rounding);
+            border = tintSurface(border, theme.accent, .19f);
+            top = tintSurface(top, theme.surface, .57f);
+            bottom = tintSurface(bottom, theme.shade, .70f);
+        }
+        if (r <= 1) {
+            round(g, x1, y1, x2, y2, r, border);
+            roundGradient(g, x1 + 1, y1 + 1, x2 - 1, y2 - 1, 0, top, bottom);
+            return;
+        }
+        int highlight = mix(border, (border & 0xFF000000) | 0x00F5E3C1, .14f);
+        int shade = mix(border, border & 0xFF000000, .22f);
+        panelMask(g, x1, y1, x2, y2, r, highlight, shade);
+        panelMask(g, x1 + 1, y1 + 1, x2 - 1, y2 - 1, r - 1, top, bottom);
+    }
+
+    private static int tintSurface(int original, int tint, float amount) {
+        return mix(original, (original & 0xFF000000) | (tint & 0x00FFFFFF), amount);
+    }
+
+    private static void panelMask(GuiGraphicsExtractor g, int x, int y, int right, int bottom, int radius, int top, int base) {
+        int w = right - x, h = bottom - y;
+        if (w <= 0 || h <= 0 || ((top | base) >>> 24) == 0) return;
+        int r = Math.min(radius, Math.min(w, h) / 2);
+        if (r <= 0) {
+            g.fillGradient(x, y, right, bottom, top, base);
+            return;
+        }
+        int upper = mix(top, base, .5f * r / h);
+        int lower = mix(top, base, 1f - .5f * r / h);
+        corner(g, x, y, r, 0, 0, upper);
+        corner(g, right - r, y, r, 2 * PANEL_CORNER, 0, upper);
+        corner(g, x, bottom - r, r, 0, 2 * PANEL_CORNER, lower);
+        corner(g, right - r, bottom - r, r, 2 * PANEL_CORNER, 2 * PANEL_CORNER, lower);
+        if (w > 2 * r) {
+            g.fill(x + r, y, right - r, y + r, upper);
+            g.fill(x + r, bottom - r, right - r, bottom, lower);
+        }
+        if (h > 2 * r) g.fillGradient(x, y + r, right, bottom - r, upper, lower);
+    }
+
+    private static void corner(GuiGraphicsExtractor g, int x, int y, int radius, int u, int v, int color) {
+        g.pose().pushMatrix();
+        g.pose().translate(x, y);
+        g.pose().scale(radius / (float) PANEL_CORNER, radius / (float) PANEL_CORNER);
+        g.blit(RenderPipelines.GUI_TEXTURED, PANEL_MASK, 0, 0, u, v,
+                PANEL_CORNER, PANEL_CORNER, PANEL_MASK_SIZE, PANEL_MASK_SIZE, color);
+        g.pose().popMatrix();
     }
 
     /** Sombra suave en tres capas. */
-    public static void shadow(GuiGraphics g, int x1, int y1, int x2, int y2, int r) {
+    public static void shadow(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, int r) {
         round(g, x1 - 2, y1, x2 + 2, y2 + 5, r + 2, 0x18000000);
         round(g, x1 - 1, y1 + 1, x2 + 1, y2 + 3, r + 1, 0x28000000);
         round(g, x1, y1 + 1, x2, y2 + 2, r, 0x40000000);
@@ -307,13 +400,32 @@ public final class UiKit {
     private static final Identifier VIGNETTE = Identifier.fromNamespaceAndPath("pvpduelos", "textures/gui/vignette.png");
 
     /** Viñeta de cine: oscurece los bordes de la pantalla detrás de los menús (una sola textura estirada). */
-    public static void vignette(GuiGraphics g, int width, int height, float strength) {
+    public static void vignette(GuiGraphicsExtractor g, int width, int height, float strength) {
         if (strength <= .01f) return;
         g.pose().pushMatrix();
         g.pose().scale(width / 256f, height / 256f);
         g.blit(RenderPipelines.GUI_TEXTURED, VIGNETTE, 0, 0, 0f, 0f, 256, 256, 256, 256,
                 alpha(0xFFFFFFFF, Math.min(1f, strength)));
         g.pose().popMatrix();
+    }
+
+    /** Darkens the world around the focal point while keeping the scene visible through the center. */
+    public static void cinemaBackdrop(GuiGraphicsExtractor g, int width, int height, float focusX, float focusY,
+            int accent, float exposure, float opacity) {
+        if (width <= 0 || height <= 0 || opacity <= .01f) return;
+        int upper = mix(0x58090A0D, 0xBF09090D, exposure);
+        int lower = mix(0x99060709, 0xE407080A, exposure);
+        var theme = ClientSettings.menuTheme();
+        if (theme != ClientSettings.MenuTheme.BLACK_GOLD) {
+            upper = tintSurface(upper, theme.surface, .52f);
+            lower = tintSurface(lower, theme.shade, .64f);
+        }
+        g.fillGradient(0, 0, width, height, alpha(upper, opacity), alpha(lower, opacity));
+        vignette(g, width, height, opacity * (.60f + .20f * exposure));
+        if (ClientSettings.ambient() && ClientSettings.quality() != ClientSettings.Quality.LOW) {
+            glowEllipse(g, focusX, focusY, width * .52f, height * .55f,
+                    alpha(mix(PANEL_LIGHT, accent, .35f), opacity * .24f));
+        }
     }
 
     /**
@@ -323,33 +435,41 @@ public final class UiKit {
     /** Lado de grain.png: con 256 px un panel a escala 3 necesita ~18 copias en vez de ~66. */
     private static final int GRAIN_SIZE = 256;
 
-    public static void grain(GuiGraphics g, int x1, int y1, int x2, int y2, float strength) {
+    public static void grain(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, float strength) {
         grain(g, x1, y1, x2, y2, strength, 0);
     }
 
-    public static void grain(GuiGraphics g, int x1, int y1, int x2, int y2, float strength, int phase) {
+    public static void grain(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, float strength, int phase) {
         if (strength <= .003f || x2 <= x1 || y2 <= y1) return;
         int k = guiScale();
         int color = alpha(0xFFFFFFFF, strength);
-        g.enableScissor(x1, y1, x2, y2);
         g.pose().pushMatrix();
         g.pose().scale(1f / k, 1f / k);
-        int px1 = x1 * k - Math.floorMod(phase * 17, GRAIN_SIZE);
-        int py1 = y1 * k - Math.floorMod(phase * 29, GRAIN_SIZE);
+        int px1 = x1 * k;
+        int py1 = y1 * k;
         int px2 = x2 * k;
         int py2 = y2 * k;
-        for (int ty = py1; ty < py2; ty += GRAIN_SIZE) {
-            for (int tx = px1; tx < px2; tx += GRAIN_SIZE) {
-                g.blit(RenderPipelines.GUI_TEXTURED, GRAIN, tx, ty, 0f, 0f,
-                        GRAIN_SIZE, GRAIN_SIZE, GRAIN_SIZE, GRAIN_SIZE, color);
+        int firstU = Math.floorMod(phase * 17, GRAIN_SIZE);
+        int v = Math.floorMod(phase * 29, GRAIN_SIZE);
+        // Crop edge tiles in texture coordinates so the grain needs no additional scissor.
+        for (int ty = py1; ty < py2; ) {
+            int tileHeight = Math.min(GRAIN_SIZE - v, py2 - ty);
+            int u = firstU;
+            for (int tx = px1; tx < px2; ) {
+                int tileWidth = Math.min(GRAIN_SIZE - u, px2 - tx);
+                g.blit(RenderPipelines.GUI_TEXTURED, GRAIN, tx, ty, u, v,
+                        tileWidth, tileHeight, GRAIN_SIZE, GRAIN_SIZE, color);
+                tx += tileWidth;
+                u = 0;
             }
+            ty += tileHeight;
+            v = 0;
         }
         g.pose().popMatrix();
-        g.disableScissor();
     }
 
     /** Sombra difusa grande bajo un panel (un brillo negro), como la de una ventana flotante. */
-    public static void softShadow(GuiGraphics g, int x1, int y1, int x2, int y2, float strength) {
+    public static void softShadow(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, float strength) {
         if (strength <= .01f) return;
         float w = x2 - x1;
         float h = y2 - y1;
@@ -357,16 +477,16 @@ public final class UiKit {
     }
 
     /** Borde de luz: línea fina e iluminada bajo el canto superior, que se apaga en los extremos (cristal). */
-    public static void rimLight(GuiGraphics g, int x1, int x2, int y, int color, float strength) {
+    public static void rimLight(GuiGraphicsExtractor g, int x1, int x2, int y, int color, float strength) {
         if (strength <= .01f) return;
         fadeLine(g, x1, x2, y, alpha(color, strength), .3f, .4f);
     }
 
-    public static void well(GuiGraphics g, int x1, int y1, int x2, int y2, int r) {
+    public static void well(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, int r) {
         framed(g, x1, y1, x2, y2, r, WELL_EDGE, WELL, PANEL_SHADE);
     }
 
-    public static void button(GuiGraphics g, int x1, int y1, int x2, int y2, int r, float h) {
+    public static void button(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, int r, float h) {
         framed(g, x1, y1, x2, y2, r, mix(OUTLINE, ACCENT_EDGE, h * .65f),
                 mix(BUTTON_LIGHT, 0xFF2D2A24, h), mix(BUTTON, 0xFF19191B, h));
     }
@@ -375,7 +495,7 @@ public final class UiKit {
      * Foco de luz del color del modo en un escenario de skin: un resplandor elíptico que nace del suelo y un velo
      * suave arriba. Recortado al marco (esquinas cortadas incluidas) para que la luz nunca se salga de la tarjeta.
      */
-    public static void stageGlow(GuiGraphics g, int x1, int y1, int x2, int y2, int accent, float strength) {
+    public static void stageGlow(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, int accent, float strength) {
         int w = x2 - x1;
         int h = y2 - y1;
         if (w < 8 || h < 8) return;
@@ -409,7 +529,7 @@ public final class UiKit {
      * Velo de luz que se apaga hacia abajo (curva suave, no lineal) respetando la esquina superior cortada o
      * redondeada de la tarjeta. Se pinta en píxeles reales para que el degradado no tenga escalones.
      */
-    public static void sheen(GuiGraphics g, int x1, int y1, int x2, int y2, int r, int color, float strength) {
+    public static void sheen(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, int r, int color, float strength) {
         if (y2 <= y1 || x2 <= x1 || strength <= .005f) return;
         int k = guiScale();
         g.pose().pushMatrix();
@@ -447,7 +567,7 @@ public final class UiKit {
     }
 
     /** Haz de luz vertical con bordes laterales difuminados (sin cantos de rectángulo). */
-    public static void beam(GuiGraphics g, float cx, int y1, int y2, float half, int color, float alphaTop, float alphaBottom) {
+    public static void beam(GuiGraphicsExtractor g, float cx, int y1, int y2, float half, int color, float alphaTop, float alphaBottom) {
         if (y2 <= y1 || half < 1f || Math.max(alphaTop, alphaBottom) <= .005f) return;
         int k = guiScale();
         g.pose().pushMatrix();
@@ -466,7 +586,7 @@ public final class UiKit {
     }
 
     /** Línea horizontal de 1 px que se desvanece hacia los dos extremos. */
-    public static void beamH(GuiGraphics g, int x1, int x2, int y, int color) {
+    public static void beamH(GuiGraphicsExtractor g, int x1, int x2, int y, int color) {
         fadeLine(g, x1, x2, y, color, .5f, .5f);
     }
 
@@ -474,7 +594,7 @@ public final class UiKit {
      * Línea horizontal de 1 px con entrada y salida suaves: {@code fadeIn} y {@code fadeOut} son la fracción del
      * largo que tarda en encenderse y apagarse ({@code fillGradient} solo degrada en vertical).
      */
-    public static void fadeLine(GuiGraphics g, int x1, int x2, int y, int color, float fadeIn, float fadeOut) {
+    public static void fadeLine(GuiGraphicsExtractor g, int x1, int x2, int y, int color, float fadeIn, float fadeOut) {
         int length = x2 - x1;
         if (length <= 0 || ((color >>> 24) & 0xFF) == 0) return;
         int k = guiScale();
@@ -494,7 +614,7 @@ public final class UiKit {
     }
 
     /** Brillo radial estirado: {@link #glow} con radios horizontal y vertical distintos. */
-    public static void glowEllipse(GuiGraphics g, float cx, float cy, float rx, float ry, int color) {
+    public static void glowEllipse(GuiGraphicsExtractor g, float cx, float cy, float rx, float ry, int color) {
         if (rx < 2f || ry < 2f || ((color >>> 24) & 0xFF) == 0) return;
         g.pose().pushMatrix();
         g.pose().translate(cx - rx, cy - ry);
@@ -503,8 +623,19 @@ public final class UiKit {
         g.pose().popMatrix();
     }
 
+    /** Dibuja un destello dentro del control y omite los que quedan fuera. */
+    public static void clippedGlow(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2,
+            float cx, float cy, float rx, float ry, int color) {
+        if (x2 <= x1 || y2 <= y1 || rx < 2f || ry < 2f || (color >>> 24) == 0
+                || cx + rx <= x1 || cx - rx >= x2 || cy + ry <= y1 || cy - ry >= y2) return;
+        boolean needsClip = cx - rx < x1 || cx + rx > x2 || cy - ry < y1 || cy + ry > y2;
+        if (needsClip) g.enableScissor(x1, y1, x2, y2);
+        glowEllipse(g, cx, cy, rx, ry, color);
+        if (needsClip) g.disableScissor();
+    }
+
     /** Anillo (o disco si {@code thickness >= radius}) dibujado por filas, con el borde exterior suavizado. */
-    public static void ring(GuiGraphics g, float cx, float cy, float radius, float thickness, int color) {
+    public static void ring(GuiGraphicsExtractor g, float cx, float cy, float radius, float thickness, int color) {
         int k = guiScale();
         // Con la transformación aplastada en vertical (peanas, sombras y ondas en el suelo) muchas filas caen en el
         // mismo píxel: se dibuja una de cada «stride», más alta.
@@ -521,7 +652,7 @@ public final class UiKit {
         g.pose().popMatrix();
     }
 
-    private static void ringRaw(GuiGraphics g, float cx, float cy, float radius, float thickness, int color, int stride) {
+    private static void ringRaw(GuiGraphicsExtractor g, float cx, float cy, float radius, float thickness, int color, int stride) {
         if (radius < 1f || ((color >>> 24) & 0xFF) == 0) return;
         float inner = Math.max(0f, radius - thickness);
         int top = (int) Math.floor(cy - radius);
@@ -549,7 +680,7 @@ public final class UiKit {
      * Arco de anillo entre las fracciones {@code from} y {@code to} (0 = arriba, sentido horario, 1 = vuelta
      * completa). Se pinta por tramos horizontales contiguos para no emitir un rectángulo por píxel.
      */
-    static void arc(GuiGraphics g, float cx, float cy, float radius, float thickness, float from, float to, int color) {
+    static void arc(GuiGraphicsExtractor g, float cx, float cy, float radius, float thickness, float from, float to, int color) {
         if (to - from <= 0f) return;
         arcs(g, cx, cy, radius, thickness, new float[] {from, to}, new int[] {0, color});
     }
@@ -559,7 +690,7 @@ public final class UiKit {
      * {@code colors[i]} (colors[0] se ignora; un color con alfa 0 deja el hueco). Solo los píxeles del anillo
      * calculan ángulo, y cada fila se emite en tramos del mismo color.
      */
-    public static void arcs(GuiGraphics g, float cx, float cy, float radius, float thickness, float[] stops, int[] colors) {
+    public static void arcs(GuiGraphicsExtractor g, float cx, float cy, float radius, float thickness, float[] stops, int[] colors) {
         int k = guiScale();
         if (k <= 1) {
             arcsRaw(g, cx, cy, radius, thickness, stops, colors);
@@ -575,7 +706,7 @@ public final class UiKit {
      * Arcos de anillo dibujados como tramos cortos girados a lo largo de la circunferencia (un rectángulo cada ~2 px
      * de arco). Antes se evaluaba un atan2 por cada píxel del cuadro: ~19 000 por anillo y fotograma.
      */
-    private static void arcsRaw(GuiGraphics g, float cx, float cy, float radius, float thickness, float[] stops, int[] colors) {
+    private static void arcsRaw(GuiGraphicsExtractor g, float cx, float cy, float radius, float thickness, float[] stops, int[] colors) {
         if (radius < 1f || stops.length < 2) return;
         float width = Math.min(thickness, radius);
         float mid = radius - width / 2f;
@@ -606,7 +737,7 @@ public final class UiKit {
     }
 
     /** Línea de {@code width} px entre dos puntos: un solo rectángulo girado, en píxeles reales. */
-    public static void line(GuiGraphics g, float x1, float y1, float x2, float y2, int width, int color) {
+    public static void line(GuiGraphicsExtractor g, float x1, float y1, float x2, float y2, int width, int color) {
         int k = guiScale();
         if (k <= 1) {
             lineRaw(g, x1, y1, x2, y2, width, color);
@@ -622,7 +753,7 @@ public final class UiKit {
      * Un solo rectángulo girado por línea (antes se pintaba un cuadrado por píxel: las grietas de la entrada de Crystal
      * llegaban a ~25 000 rectángulos por fotograma y daban tirones).
      */
-    private static void lineRaw(GuiGraphics g, float x1, float y1, float x2, float y2, int width, int color) {
+    private static void lineRaw(GuiGraphicsExtractor g, float x1, float y1, float x2, float y2, int width, int color) {
         float dx = x2 - x1;
         float dy = y2 - y1;
         float length = (float) Math.hypot(dx, dy);
@@ -647,7 +778,7 @@ public final class UiKit {
      * Brillo radial suave de radio {@code radius} teñido con {@code color} (su alfa es la intensidad en el centro).
      * Es una sola textura escalada: mucho más barato que pintar discos fila a fila y con un degradado más limpio.
      */
-    public static void glow(GuiGraphics g, float cx, float cy, float radius, int color) {
+    public static void glow(GuiGraphicsExtractor g, float cx, float cy, float radius, int color) {
         if (radius < 2f || ((color >>> 24) & 0xFF) == 0) return;
         g.pose().pushMatrix();
         g.pose().translate(cx - radius, cy - radius);
@@ -661,32 +792,43 @@ public final class UiKit {
      * Luz que recorre el borde de un rectángulo: un tramo brillante de {@code length} px en la posición
      * {@code t} (0..1) del perímetro, con cola que se apaga.
      */
-    public static void borderRunner(GuiGraphics g, int x1, int y1, int x2, int y2, float t, int color, float strength, int length) {
+    public static void borderRunner(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, float t, int color, float strength, int length) {
         int w = x2 - x1 - 1;
         int h = y2 - y1 - 1;
+        if (w <= 0 || h <= 0 || strength <= .02f || length <= 0) return;
         int perimeter = 2 * (w + h);
-        if (perimeter <= 0 || strength <= .02f) return;
-        int head = Math.round(((t % 1f) + 1f) % 1f * perimeter);
-        // Tramos de 3 px: la misma cola con un tercio de rectángulos.
-        for (int i = 0; i < length; i += 3) {
-            int p = Math.floorMod(head - i, perimeter);
-            int px;
-            int py;
-            if (p < w) { px = x1 + p; py = y1; }
-            else if (p < w + h) { px = x2 - 1; py = y1 + (p - w); }
-            else if (p < 2 * w + h) { px = x2 - 1 - (p - w - h); py = y2 - 1; }
-            else { px = x1; py = y2 - 1 - (p - 2 * w - h); }
-            float fade = 1f - i / (float) length;
-            int c = alpha(color, strength * fade * fade);
-            if (p < w) g.fill(px - 2, py, px + 1, py + 1, c);
-            else if (p < w + h) g.fill(px, py - 2, px + 1, py + 1, c);
-            else if (p < 2 * w + h) g.fill(px, py, px + 3, py + 1, c);
-            else g.fill(px, py, px + 1, py + 3, c);
+        int p = Math.round(((t % 1f) + 1f) % 1f * perimeter) % perimeter;
+        int trail = Math.min(length, perimeter);
+        for (int distance = 0; distance < trail; ) {
+            float fade = 1f - distance / (float) length;
+            int tint = alpha(color, strength * fade * fade);
+            if ((tint >>> 24) == 0) break;
+            int step = Math.min(3, trail - distance);
+            // Corta exactamente en la esquina para girar con el siguiente tramo.
+            if (p < w) {
+                step = Math.min(step, p + 1);
+                g.fill(x1 + p - step + 1, y1, x1 + p + 1, y1 + 1, tint);
+            } else if (p < w + h) {
+                int row = p - w;
+                step = Math.min(step, row + 1);
+                g.fill(x2 - 1, y1 + row - step + 1, x2, y1 + row + 1, tint);
+            } else if (p < 2 * w + h) {
+                int column = p - w - h;
+                step = Math.min(step, column + 1);
+                g.fill(x2 - 1 - column, y2 - 1, x2 - 1 - column + step, y2, tint);
+            } else {
+                int row = p - 2 * w - h;
+                step = Math.min(step, row + 1);
+                g.fill(x1, y2 - 1 - row, x1 + 1, y2 - 1 - row + step, tint);
+            }
+            distance += step;
+            p -= step;
+            if (p < 0) p += perimeter;
         }
     }
 
     /** Contorno rectangular de 1 px. */
-    public static void outline(GuiGraphics g, int x1, int y1, int x2, int y2, int color) {
+    public static void outline(GuiGraphicsExtractor g, int x1, int y1, int x2, int y2, int color) {
         g.fill(x1, y1, x2, y1 + 1, color);
         g.fill(x1, y2 - 1, x2, y2, color);
         g.fill(x1, y1 + 1, x1 + 1, y2 - 1, color);
@@ -694,7 +836,7 @@ public final class UiKit {
     }
 
     /** Barra de progreso fina con extremos redondeados. */
-    public static void progress(GuiGraphics g, int x1, int y, int x2, float value, int color) {
+    public static void progress(GuiGraphicsExtractor g, int x1, int y, int x2, float value, int color) {
         if (x2 - x1 < 6) return;
         round(g, x1, y, x2, y + 3, 1, 0x30FFFFFF);
         int fill = x1 + Math.round((x2 - x1) * Math.clamp(value, 0f, 1f));
@@ -709,6 +851,8 @@ public final class UiKit {
     }
 
     public static int mix(int from, int to, float t) {
+        if (from == to || t <= 0f) return from;
+        if (t >= 1f) return to;
         t = Math.clamp(t, 0f, 1f);
         int out = 0;
         for (int shift = 0; shift <= 24; shift += 8) {
@@ -735,10 +879,61 @@ public final class UiKit {
     }
 
     /** Escala {@code pose} alrededor de un punto. */
-    public static void scaleAround(GuiGraphics g, float cx, float cy, float scale) {
+    public static void scaleAround(GuiGraphicsExtractor g, float cx, float cy, float scale) {
         g.pose().translate(cx, cy);
         g.pose().scale(scale, scale);
         g.pose().translate(-cx, -cy);
+    }
+
+    /** Entrada de superficies con velocidad cero al aparecer y al asentarse. */
+    public static float settle(float phase) {
+        float t = Math.clamp(phase, 0f, 1f);
+        float rest = 1f - t;
+        return 1f - rest * rest * rest * (1f + 3f * t);
+    }
+
+    /** Desplazamiento residual de una entrada con un contramovimiento amortiguado. */
+    public static float arrivalOffset(float phase, float recoil) {
+        float rebound = Math.clamp((phase - .49f) / .51f, 0f, 1f);
+        float damping = 1f - rebound;
+        return 1f - settle(phase / .82f)
+                - recoil * (float) Math.sin(Math.PI * rebound) * damping * damping;
+    }
+
+    /** A moving shaft of light with embers. All positions use the same normalized shot time. */
+    public static void cinematicSweep(GuiGraphicsExtractor g, int left, int top, int right, int bottom,
+                                      int accent, int direction, float phase, float strength) {
+        if (phase <= 0f || phase >= 1f || strength <= .01f || right - left < 24 || bottom - top < 12) return;
+        int width = right - left;
+        int height = bottom - top;
+        float travel = settle(phase);
+        float envelope = (float) Math.sin(Math.PI * phase) * strength;
+        float centerX = left + width * (direction > 0 ? travel : 1f - travel);
+        float centerY = top + height * .48f;
+        int light = mix(accent, 0xFFFFE6BE, .37f);
+        glowEllipse(g, centerX, centerY, width * .29f, height * .50f, alpha(accent, .30f * envelope));
+        glowEllipse(g, centerX, centerY, width * .11f, height * .68f, alpha(light, .19f * envelope));
+        int maxParticles = switch (ClientSettings.quality()) {
+            case LOW -> 0;
+            case MEDIUM -> 4;
+            case HIGH -> 7;
+        };
+        if (!ClientSettings.particles() || maxParticles == 0) return;
+        float particleBudget = maxParticles * UiParticles.SHARED.effectsBudget();
+        for (int i = 0; i < Math.ceil(particleBudget); i++) {
+            float lane = ((i * 37 + 11) % 83) / 83f;
+            float lag = .07f + (i % 5) * .043f;
+            float x = centerX - direction * width * lag + direction * phase * (i % 3) * 7f;
+            float y = top + height * (.19f + lane * .62f) - phase * (i % 4) * 3f;
+            if (x < left || x >= right || y < top || y >= bottom) continue;
+            float edge = Math.min(x - left, right - x);
+            float particleLight = envelope * Math.min(1f, particleBudget - i) * Math.clamp(edge / 12f, 0f, 1f);
+            if (edge >= 5f && i % 2 == 0) {
+                UiParticles.streak(g, x, y, direction * (75f + 85f * lane), -11f,
+                        Math.min(edge, 8f), light, .68f * particleLight);
+            }
+            UiParticles.mote(g, x, y, .8f + lane * .36f, light, .72f * particleLight);
+        }
     }
 
     /** Curva de salida suave (cúbica). */

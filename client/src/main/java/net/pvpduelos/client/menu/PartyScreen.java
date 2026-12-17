@@ -5,24 +5,29 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Supplier;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.PlayerFaceRenderer;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.client.gui.components.Tooltip;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.pvpduelos.client.menu.Session.ChatLine;
 import net.pvpduelos.client.menu.Session.PartyMember;
+import net.pvpduelos.client.ui.UiIcon;
 import net.pvpduelos.client.ui.Portrait;
 import net.pvpduelos.client.ui.SkinStage;
-import net.pvpduelos.client.ui.UiIcon;
 import net.pvpduelos.client.ui.UiKit;
 import net.pvpduelos.client.ui.UiParticles;
+import com.mojang.blaze3d.platform.InputConstants;
 
 final class PartyScreen extends DuelPanel {
+    private Portrait partyPortrait;
+    private final SkinStage partyStage = new SkinStage();
     private String feedback = "";
     private String typedName = "";
     private String chatText = "";
@@ -31,6 +36,7 @@ final class PartyScreen extends DuelPanel {
     private EditBox recipient;
     private EditBox chat;
     private final Map<String, Portrait> busts = new HashMap<>();
+    private final Map<String, Long> memberReveals = new HashMap<>();
     private long envelopeAt;
     private float envelopeX;
     private float envelopeY;
@@ -52,6 +58,27 @@ final class PartyScreen extends DuelPanel {
 
     private String armed;
     private long armedAt;
+    private boolean tryPvP;
+    private boolean validRecipient;
+    private boolean practiceInParty;
+    private long groupChangedAt;
+    private long createRequestedAt;
+    private boolean createTimedOut;
+    private static final int PARTY_TINT = 0xFF8BCDB9;
+    private static final int INVITE_TINT = 0xFFE2B78A;
+    private static final ItemStack INVITE_ICON = new ItemStack(Items.NAME_TAG);
+    private int controlsLeft;
+    private int controlsWidth;
+    private String practiceStatus = "";
+    private String invitedPlayer = "";
+    private long inviteSentAt;
+    private Card practiceGroup;
+    private Button practiceAccept;
+    private Button practiceDeny;
+    private Button practiceLeave;
+    private Button practiceDisband;
+    private String shownInvitation;
+    private long invitationShownAt;
 
     PartyScreen(Screen parent) {
         super("Party", "Crea, invita o acepta una invitación", parent);
@@ -80,6 +107,11 @@ final class PartyScreen extends DuelPanel {
 
     @Override
     protected void init() {
+        tryPvP = TryPvPBridge.connected(minecraft);
+        if (tryPvP) {
+            initPractice();
+            return;
+        }
         layout(480, Math.clamp(height - 4, 150, 250));
         int inner = panelWidth - 24;
         int x = left + 12;
@@ -94,7 +126,7 @@ final class PartyScreen extends DuelPanel {
                     rebuildWidgets();
                 }, Supplier::get) {
                     @Override
-                    protected void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float delta) {}
+                    protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {}
                 });
             }
         }
@@ -139,7 +171,7 @@ final class PartyScreen extends DuelPanel {
                 request("pvpduelos party partida dividir " + challengeMode.command());
                 feedback = (size == 2 ? "Preparando el duelo" : "Repartiendo equipos") + " en " + challengeMode.name() + "…";
             }, x + 2 * (bw + 5), y, bw);
-            Button versus = action("Party vs Party", () -> minecraft.setScreen(new TeamChallengeScreen(this)),
+            Button versus = action("Party vs Party", () -> minecraft.gui.setScreen(new TeamChallengeScreen(this)),
                     x + 3 * (bw + 5), y, bw);
             versus.active = Session.teamChallengesSupported;
         }
@@ -189,13 +221,116 @@ final class PartyScreen extends DuelPanel {
         create = action("Crear party", () -> sendParty("crear"), x + step, footer, button);
         accept = action("Aceptar", () -> answerInvite(true), x + 2 * step, footer, button);
         leave = action("Salir de party", this::leaveOrDecline, x + 3 * step, footer, button);
-        teams = Session.teamChallengesSupported ? action("Party vs Party", () -> minecraft.setScreen(new TeamChallengeScreen(this)),
+        teams = Session.teamChallengesSupported ? action("Party vs Party", () -> minecraft.gui.setScreen(new TeamChallengeScreen(this)),
                 x + 4 * step, footer, button) : null;
         if (requestedAt == 0) {
             requestedAt = System.nanoTime();
             request("pvpduelos party estado interfaz");
         }
         updateButtons();
+    }
+
+    private void initPractice() {
+        layout(492, 167);
+        int identityWidth = panelWidth >= 348 ? Math.min(132, panelWidth / 3) : 0;
+        controlsLeft = left + 12 + (identityWidth > 0 ? identityWidth + 8 : 0);
+        controlsWidth = left + panelWidth - 12 - controlsLeft;
+        int x = controlsLeft;
+        int inner = controlsWidth;
+        int column = (inner - 6) / 2;
+        int second = x + column + 6;
+        int inviteWidth = Math.min(80, inner / 3);
+        int y = top + 46;
+        practiceGroup = addRenderableWidget(new Card(practiceGroupLabel(TryPvPBridge.hasParty(minecraft)),
+                () -> practiceInParty ? "Miembros y opciones del grupo" : "Invita jugadores al crearla",
+                Items.BANNER.white(), PARTY_TINT, this::openPracticeParty,
+                x, y, inner, 32).hdIcon("party"));
+        int fieldInset = inner >= 195 ? 24 : 5;
+        recipient = new EditBox(font, x + fieldInset, y + 38, Math.max(1, inner - inviteWidth - fieldInset - 11), 18, Component.literal("Jugador")) {
+            @Override
+            public void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+                int leftEdge = getX() - fieldInset;
+                int rightEdge = getX() + getWidth() + 5;
+                int topEdge = getY();
+                boolean invalidName = !getValue().isBlank() && !validRecipient;
+                int highlight = invalidName ? 0xFFE5A39C : isFocused() ? PARTY_TINT : UiKit.WELL_EDGE;
+                UiKit.framed(graphics, leftEdge, topEdge, rightEdge, topEdge + getHeight(), 4,
+                        highlight, UiKit.WELL, UiKit.PANEL_SHADE);
+                if (fieldInset > 5) graphics.item(INVITE_ICON, leftEdge + 3, topEdge + 1);
+                graphics.pose().pushMatrix();
+                graphics.pose().translate(0, 5);
+                super.extractWidgetRenderState(graphics, mouseX, mouseY, delta);
+                graphics.pose().popMatrix();
+            }
+        };
+        recipient.setBordered(false);
+        recipient.setTextColor(UiKit.TEXT_DARK);
+        recipient.setHint(Component.literal(inner < 180 ? "Jugador" : "Nombre para invitar"));
+        // Keep an overlong pasted name visible for correction instead of inviting its first 16 characters.
+        recipient.setMaxLength(256);
+        recipient.setValue(typedName);
+        validRecipient = canInvitePracticePlayer(typedName);
+        addRenderableWidget(recipient);
+        invite = action("Invitar", this::invitePracticePlayer, x + inner - inviteWidth, y + 38, inviteWidth);
+        invite.setTooltip(Tooltip.create(Component.literal("También puedes pulsar Enter en el campo del jugador")));
+        recipient.setResponder(value -> {
+            typedName = value;
+            validRecipient = canInvitePracticePlayer(value);
+            invite.active = practiceInParty && validRecipient;
+        });
+        practiceAccept = action("Aceptar invitación", () -> respondToPracticeInvite(true), x, y + 64, column);
+        practiceDeny = action("Rechazar invitación", () -> respondToPracticeInvite(false), second, y + 64, column);
+        shownInvitation = null;
+        practiceLeave = action("Salir", () -> TryPvPBridge.leaveParty(minecraft, false), x, y + 92, column);
+        practiceDisband = action("Disolver", () -> {
+            if (confirm("practice_disband")) TryPvPBridge.leaveParty(minecraft, true);
+            updatePracticeButtons();
+        }, x, y + 92, column);
+        action("Atrás", this::onClose, second, y + 92, inner - column - 6);
+        updatePracticeButtons();
+    }
+
+    @Override
+    public boolean keyPressed(KeyEvent event) {
+        int key = event.key();
+        if (tryPvP && recipient != null && recipient.visible && recipient.isFocused()
+                && (key == InputConstants.KEY_RETURN || key == InputConstants.KEY_NUMPADENTER)) {
+            invitePracticePlayer();
+            return true;
+        }
+        return super.keyPressed(event);
+    }
+
+    private void respondToPracticeInvite(boolean accept) {
+        TryPvPBridge.respondToParty(minecraft, shownInvitation, accept);
+        updatePracticeButtons();
+    }
+
+    private boolean canInvitePracticePlayer(String value) {
+        String name = value.strip();
+        return Players.validName(name) && minecraft.player != null
+                && !name.equalsIgnoreCase(minecraft.player.getGameProfile().name());
+    }
+
+    private void invitePracticePlayer() {
+        if (!invite.active || !canInvitePracticePlayer(typedName)) return;
+        String name = typedName.strip();
+        long now = System.nanoTime();
+        if (name.equalsIgnoreCase(invitedPlayer) && now - inviteSentAt < 600_000_000L) return;
+        if (TryPvPBridge.inviteToParty(minecraft, name)) {
+            invitedPlayer = name;
+            inviteSentAt = now;
+            envelopeAt = now;
+            envelopeX = invite.getX() + invite.getWidth() / 2f;
+            envelopeY = invite.getY() + invite.getHeight() / 2f;
+            envelopeLanded = false;
+            recipient.setValue("");
+            setFocused(recipient);
+        }
+    }
+
+    private static String practiceGroupLabel(boolean inParty) {
+        return inParty ? "Gestionar party" : "Crear party";
     }
 
     private boolean confirm(String key) {
@@ -206,7 +341,7 @@ final class PartyScreen extends DuelPanel {
         }
         armed = key;
         armedAt = now;
-        rebuildWidgets();
+        if (!tryPvP) rebuildWidgets();
         return false;
     }
 
@@ -226,7 +361,7 @@ final class PartyScreen extends DuelPanel {
     }
 
     /** Burbuja con el último mensaje de chat de cada miembro, sobre su tarjeta, durante 6 s. */
-    private void renderBubbles(GuiGraphics g, List<PartyMember> members) {
+    private void renderBubbles(GuiGraphicsExtractor g, List<PartyMember> members) {
         long now = System.nanoTime();
         float motion = UiKit.motion(minecraft);
         for (int index = 0; index < members.size(); index++) {
@@ -258,7 +393,7 @@ final class PartyScreen extends DuelPanel {
 
     /** Sobre (papel) que vuela desde «Invitar» hacia arriba en arco y estalla al llegar. */
     @Override
-    void renderOverlay(GuiGraphics g) {
+    void renderOverlay(GuiGraphicsExtractor g) {
         if (envelopeLanded) return;
         float motion = UiKit.motion(minecraft);
         float t = (System.nanoTime() - envelopeAt) / 1_000_000_000f / .85f;
@@ -282,7 +417,7 @@ final class PartyScreen extends DuelPanel {
         g.pose().rotate(-.6f * (1f - t) + .25f * (float) Math.sin(t * Math.PI * 2));
         float s = 1.4f - .6f * t;
         g.pose().scale(s, s);
-        g.renderItem(ENVELOPE, -8, -8);
+        g.item(ENVELOPE, -8, -8);
         g.pose().popMatrix();
     }
 
@@ -338,6 +473,12 @@ final class PartyScreen extends DuelPanel {
 
     @Override
     String subtitle() {
+        if (tryPvP) {
+            if (practiceInParty && inviteSentAt != 0L && System.nanoTime() - inviteSentAt < 2_500_000_000L) {
+                return "Solicitud de invitación enviada a " + invitedPlayer;
+            }
+            return practiceStatus;
+        }
         if (actionAt != 0) return "Esperando respuesta de Paper…";
         if (!feedback.isEmpty()) return feedback;
         if (Session.partyView == null) return legacy() ? "El servidor responde por el chat." : "Consultando la party…";
@@ -349,7 +490,186 @@ final class PartyScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    public void extractBackground(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        if (tryPvP) updatePracticeButtons();
+        super.extractBackground(graphics, mouseX, mouseY, delta);
+    }
+
+    private void updatePracticeButtons() {
+        boolean inParty = TryPvPBridge.hasParty(minecraft);
+        if (inParty != practiceInParty) {
+            groupChangedAt = System.nanoTime();
+            if (partyPortrait != null) partyStage.perform(inParty ? SkinStage.Stance.CHEER : SkinStage.Stance.BOW,
+                    UiKit.motion(minecraft));
+        }
+        practiceInParty = inParty;
+        if (inParty) {
+            createRequestedAt = 0;
+            createTimedOut = false;
+        } else if (createRequestedAt != 0 && System.nanoTime() - createRequestedAt >= 3_000_000_000L) {
+            createRequestedAt = 0;
+            createTimedOut = true;
+        }
+        boolean creating = createRequestedAt != 0;
+        practiceGroup.active = !creating;
+        String groupLabel = creating ? "Creando party…" : practiceGroupLabel(inParty);
+        if (!practiceGroup.getMessage().getString().equals(groupLabel)) {
+            practiceGroup.setMessage(Component.literal(groupLabel));
+        }
+        String inviter = TryPvPBridge.partyInviter();
+        boolean pending = inviter != null;
+        practiceGroup.setHeight(!inParty && !pending ? 80 : 32);
+        if (!java.util.Objects.equals(shownInvitation, inviter)) {
+            shownInvitation = inviter;
+            invitationShownAt = System.nanoTime();
+            Tooltip tooltip = pending ? Tooltip.create(Component.literal("Invitación de " + inviter)) : null;
+            practiceAccept.setTooltip(tooltip);
+            practiceDeny.setTooltip(tooltip);
+        }
+        recipient.visible = inParty;
+        invite.visible = inParty;
+        invite.active = inParty && validRecipient;
+        practiceAccept.visible = practiceAccept.active = pending && !inParty;
+        practiceDeny.visible = practiceDeny.active = pending;
+        boolean leadsParty = inParty && TryPvPBridge.leadsParty(minecraft);
+        practiceStatus = inParty ? (leadsParty ? "Party activa · Eres líder" : "Party activa · Eres miembro")
+                : pending ? "Invitación pendiente" : creating ? "Esperando a TryPvP"
+                : createTimedOut ? "TryPvP aún no confirmó el grupo. Puedes reintentar."
+                : "Crea una party o espera una invitación.";
+        practiceLeave.visible = practiceLeave.active = inParty && !leadsParty;
+        practiceDisband.visible = practiceDisband.active = leadsParty;
+        if ("practice_disband".equals(armed)
+                && (!leadsParty || System.nanoTime() - armedAt >= 3_000_000_000L)) {
+            armed = null;
+        }
+        if (getFocused() instanceof AbstractWidget widget && (!widget.visible || !widget.active)) {
+            if (minecraft.getLastInputType().isKeyboard()) {
+                setFocused(practiceAccept.visible ? practiceAccept : practiceGroup);
+            } else {
+                setFocused(null);
+            }
+        }
+        String disbandLabel = armedLabel("practice_disband", "Disolver");
+        if (!practiceDisband.getMessage().getString().equals(disbandLabel)) {
+            practiceDisband.setMessage(Component.literal(disbandLabel));
+        }
+    }
+
+    private void openPracticeParty() {
+        if (createRequestedAt != 0) return;
+        boolean creating = !TryPvPBridge.hasParty(minecraft);
+        if (TryPvPBridge.openParty(minecraft) && creating) {
+            createRequestedAt = System.nanoTime();
+            createTimedOut = false;
+        }
+    }
+
+    @Override
+    SkinStage stage() {
+        return stageArea() == null ? null : partyStage;
+    }
+
+    @Override
+    int[] stageArea() {
+        if (!tryPvP || partyPortrait == null || controlsLeft - 8 <= left + 12 || panelHeight < 151) return null;
+        return new int[] {left + 16, top + 49, controlsLeft - 12, top + panelHeight - 43};
+    }
+
+    @Override
+    boolean stageClicked() {
+        float motion = UiKit.motion(minecraft);
+        if (motion <= 0f) return false;
+        partyStage.perform(switch (partyGesture) {
+            case 0 -> SkinStage.Stance.CLAP;
+            case 1 -> SkinStage.Stance.CHEER;
+            default -> SkinStage.Stance.WAVE;
+        }, motion);
+        partyGesture = (partyGesture + 1) % 3;
+        return true;
+    }
+
+    private int partyGesture;
+    private boolean overIdentity;
+
+    private void renderPracticeIdentity(GuiGraphicsExtractor g, int mouseX, int mouseY) {
+        int x = left + 12;
+        int right = controlsLeft - 8;
+        if (right <= x || minecraft.player == null) return;
+        int y = top + 46;
+        int bottom = top + panelHeight - 10;
+        int width = right - x;
+        int center = (x + right) / 2;
+        boolean incoming = shownInvitation != null && !practiceInParty;
+        int tint = incoming ? INVITE_TINT : PARTY_TINT;
+        var local = minecraft.player;
+        var inviterInfo = incoming ? Players.playerInfo(shownInvitation) : null;
+        String name = incoming ? shownInvitation : local.getGameProfile().name();
+        float motion = UiKit.motion(minecraft);
+        long revealAt = incoming ? invitationShownAt : groupChangedAt;
+        float change = revealAt == 0L ? 1f : (System.nanoTime() - revealAt) / 490_000_000f;
+        float light = UiKit.lightPulse(change, motion);
+        UiKit.framed(g, x, y, right, bottom, 8, UiKit.mix(UiKit.OUTLINE, tint, .34f),
+                UiKit.mix(UiKit.PANEL_LIGHT, tint, .10f), UiKit.PANEL_SHADE);
+        UiKit.stageGlow(g, x + 2, y + 2, right - 2, bottom - 15, tint, .44f + .35f * light);
+        UiKit.cinematicSweep(g, x + 4, y + 4, right - 4, bottom - 35, tint, 1, change, .58f * motion);
+        var profile = incoming ? inviterInfo == null ? null : inviterInfo.getProfile() : local.getGameProfile();
+        if (profile != null && minecraft.level != null && bottom - y >= 95) {
+            if (partyPortrait == null || partyPortrait.level() != minecraft.level
+                    || !partyPortrait.getGameProfile().id().equals(profile.id())) {
+                partyPortrait = new Portrait(minecraft.level, profile);
+                partyStage.perform(SkinStage.Stance.WAVE, motion);
+            }
+            int feet = bottom - 39;
+            int size = Math.min(36, (feet - y) / 2);
+            var act = partyStage.act(motion);
+            boolean pointed = mouseX >= x && mouseX < right && mouseY >= y && mouseY < feet + 6;
+            if (pointed && !overIdentity && act == null && !partyStage.pressed()) {
+                partyStage.perform(incoming ? SkinStage.Stance.WAVE : SkinStage.Stance.NOD, motion);
+                act = partyStage.act(motion);
+            }
+            overIdentity = pointed;
+            SkinStage.pedestal(g, center, feet, size * .64f, tint, seconds(), motion, false);
+            partyStage.renderPreview(g, x + 4, y + 3, right - 4, feet + 6, size, .0625f,
+                    partyPortrait, partyStage.update(motion) - 18f, mouseX, mouseY,
+                    act == null ? SkinStage.Stance.IDLE : partyStage.act, seconds(), act);
+            SkinStage.pedestal(g, center, feet, size * .64f, tint, seconds(), motion, true);
+        } else {
+            partyPortrait = null;
+            int faceSize = Math.min(26, Math.max(12, bottom - y - 53));
+            int fx = center - faceSize / 2;
+            int fy = y + 10;
+            UiKit.framed(g, fx - 4, fy - 4, fx + faceSize + 4, fy + faceSize + 4, 6,
+                    UiKit.mix(UiKit.OUTLINE, tint, .68f), UiKit.PANEL_LIGHT, UiKit.WELL);
+            if (incoming && inviterInfo == null) UiIcon.draw(g, "party", fx, fy, faceSize);
+            else PlayerFaceExtractor.extractRenderState(g, incoming ? inviterInfo.getSkin() : local.getSkin(), fx, fy, faceSize);
+        }
+        UiKit.fittedText(g, font, name, center, bottom - 33, width - 14, UiKit.TEXT_DARK, true);
+        String role = incoming ? "Te ha invitado" : practiceInParty ? "En la party" : "Sin grupo";
+        int chipWidth = Math.min(width - 10, UiKit.width(font, role) + 14);
+        int chipLeft = center - chipWidth / 2;
+        UiKit.round(g, chipLeft, bottom - 21, chipLeft + chipWidth, bottom - 7,
+                5, UiKit.mix(UiKit.WELL, tint, .14f));
+        UiKit.fittedText(g, font, role, center, bottom - 18, chipWidth - 6, tint, true);
+    }
+
+    @Override
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        if (tryPvP) {
+            renderPracticeIdentity(graphics, mouseX, mouseY);
+            if (practiceInParty && shownInvitation != null) {
+                renderInvitation(graphics, controlsLeft, top + 110, (controlsWidth - 6) / 2);
+            } else if (shownInvitation != null) {
+                renderInvitation(graphics, controlsLeft, top + 84, controlsWidth);
+            } else if (practiceInParty && !typedName.isBlank() && !validRecipient) {
+                String name = typedName.strip();
+                boolean self = minecraft.player != null && name.equalsIgnoreCase(minecraft.player.getGameProfile().name());
+                String issue = self ? "Ya estás en la party." : name.length() > 16
+                        ? "El nombre supera los 16 caracteres." : "Usa letras, números y guion bajo.";
+                UiKit.fittedText(graphics, font, issue,
+                        controlsLeft + 5, top + 113, controlsWidth - 10, 0xFFE5A39C, false);
+            }
+            return;
+        }
         lastMouseX = mouseX;
         lastMouseY = mouseY;
         if (actionAt != 0 && System.nanoTime() - actionAt >= 4_000_000_000L) {
@@ -367,6 +687,7 @@ final class PartyScreen extends DuelPanel {
         int inner = panelWidth - 24;
         int bodyBottom = top + panelHeight - 52;
         if (Session.partyView == null || Session.partyView.members().isEmpty()) {
+            memberReveals.clear();
             if (!hasInvitation()) {
                 if (Session.partyView != null && bodyBottom - y >= 64) {
                     emptyState(graphics, left + panelWidth / 2, y + Math.max(0, (bodyBottom - y - 64) / 2), "party",
@@ -397,6 +718,9 @@ final class PartyScreen extends DuelPanel {
             return;
         }
         var members = Session.partyView.members();
+        memberReveals.keySet().removeIf(name -> members.stream().noneMatch(member -> member.name().equals(name)));
+        long now = System.nanoTime();
+        float motion = UiKit.motion(minecraft);
         var connection = minecraft.getConnection();
         String self = minecraft.player == null ? "" : minecraft.player.getGameProfile().name();
         for (int index = 0; index < members.size(); index++) {
@@ -409,37 +733,42 @@ final class PartyScreen extends DuelPanel {
             boolean picked = member.name().equals(selected);
             boolean hovered = mouseX >= x && mouseX < x + tileWidth && mouseY >= tileY && mouseY < tileY + tileHeight;
             int accent = member.leader() ? UiKit.ACCENT : 0xFF86E9B9;
-            float appear = UiKit.motion(minecraft) > 0f ? UiKit.ease((seconds() - .1f - index * .06f) / .35f) : 1f;
-            int lift = Math.round((1f - appear) * 6) - (hovered || picked ? 1 : 0);
+            long joined = memberReveals.computeIfAbsent(member.name(), name -> now);
+            float phase = (now - joined) / 460_000_000f - Math.min(index, 5) * .07f;
+            float arrive = UiKit.arrivalOffset(phase, .26f * motion) * motion;
+            float flash = UiKit.lightPulse(phase, motion);
             if (picked) UiKit.glow(graphics, x + tileWidth / 2f, tileY + tileHeight / 2f, tileWidth * .6f, UiKit.alpha(accent, .25f));
-            UiKit.framed(graphics, x, tileY + lift, x + tileWidth, tileY + tileHeight + lift, 6,
+            UiKit.framed(graphics, x, tileY, x + tileWidth, tileY + tileHeight, 6,
                     UiKit.mix(UiKit.OUTLINE, accent, picked ? .9f : hovered ? .65f : .45f),
                     UiKit.mix(UiKit.PANEL_LIGHT, accent, picked ? .2f : .10f), UiKit.PANEL_SHADE);
+            UiKit.cinematicSweep(graphics, x + 3, tileY + 2, x + tileWidth - 3, tileY + tileHeight - 2,
+                    accent, 1, phase, .55f * motion);
             var info = connection != null && tileHeight >= 16 && tileWidth >= 47 ? Players.playerInfo(member.name()) : null;
             int face = Math.min(20, tileHeight - 8);
             int textX = x + 6;
             if (info != null && tileHeight >= 30 && minecraft.level != null) {
                 int bustW = Math.min(30, tileHeight - 4);
                 Portrait bust = busts.computeIfAbsent(member.name(), n -> new Portrait(minecraft.level, info.getProfile()));
-                int by1 = tileY + lift + 2;
-                int by2 = tileY + lift + tileHeight - 2;
+                int by1 = tileY + 2;
+                int by2 = tileY + tileHeight - 2;
                 UiKit.glowEllipse(graphics, x + 4 + bustW / 2f, by2, bustW * .6f, 6f, UiKit.alpha(accent, .25f));
-                SkinStage.renderLookingAt(graphics, x + 4, by1, x + 4 + bustW, by2, (by2 - by1) * 1.05f, .5f, bust,
-                        0f, mouseX, mouseY, SkinStage.Stance.IDLE, seconds() + index * 1.7f);
+                SkinStage.renderLookingAt(graphics, x + 4, by1, x + 4 + bustW, by2,
+                        (by2 - by1) * (1.05f - .19f * arrive), .5f, bust,
+                        arrive * 29f, mouseX, mouseY, SkinStage.Stance.IDLE, seconds() + index * 1.7f);
                 textX = x + bustW + 9;
             } else if (info != null && face >= 8) {
-                int faceY = tileY + lift + (tileHeight - face) / 2;
-                UiKit.round(graphics, x + 4, faceY - 1, x + 6 + face, faceY + face + 1, 3, UiKit.alpha(accent, .5f));
-                PlayerFaceRenderer.draw(graphics, info.getSkin(), x + 5, faceY, face);
+                int faceY = tileY + (tileHeight - face) / 2;
+                UiKit.round(graphics, x + 4, faceY - 1, x + 6 + face, faceY + face + 1, 3, UiKit.alpha(accent, .5f + .5f * flash));
+                PlayerFaceExtractor.extractRenderState(graphics, info.getSkin(), x + 5, faceY, face);
                 textX = x + face + 10;
             }
             int textRight = x + tileWidth - 5;
             if (member.leader() && tileWidth >= 70) {
-                UiIcon.draw(graphics, "crown", textRight - 13, tileY + lift + (tileHeight - 13) / 2f, 13);
+                UiIcon.draw(graphics, "crown", textRight - 13, tileY + (tileHeight - 13) / 2f, 13);
                 textRight -= 16;
             }
             boolean showRole = tileHeight >= 26;
-            int nameY = tileY + lift + (showRole ? tileHeight / 2 - 9 : (tileHeight - 9) / 2);
+            int nameY = tileY + (showRole ? tileHeight / 2 - 9 : (tileHeight - 9) / 2);
             UiKit.fittedText(graphics, font, member.name(), textX, nameY, textRight - textX,
                     member.leader() ? UiKit.ACCENT_LIGHT : UiKit.TEXT_DARK, false);
             if (showRole) {
@@ -454,5 +783,19 @@ final class PartyScreen extends DuelPanel {
             UiKit.fittedText(graphics, font, "El líder elige el modo de party · Pulsa un miembro para retarle",
                     first + inner / 2, top + 120, inner, UiKit.alpha(UiKit.TEXT_MUTED, .8f), true);
         }
+    }
+
+    private void renderInvitation(GuiGraphicsExtractor graphics, int x, int y, int width) {
+        float motion = UiKit.motion(minecraft);
+        float phase = (System.nanoTime() - invitationShownAt) / 550_000_000f;
+        float pulse = UiKit.lightPulse(phase, motion);
+        int edge = UiKit.mix(0xFF38695D, INVITE_TINT, .20f + .55f * pulse);
+        UiKit.framed(graphics, x, y, x + width, y + 18, 4, edge, UiKit.WELL, UiKit.PANEL_SHADE);
+        UiKit.cinematicSweep(graphics, x + 2, y + 1, x + width - 2, y + 17,
+                INVITE_TINT, 1, phase, motion * .62f);
+        if (width >= 48) UiIcon.draw(graphics, "party", x + 5, y + 3, 12);
+        int inset = width >= 48 ? 22 : 5;
+        UiKit.fittedText(graphics, font, "Invitación de " + shownInvitation,
+                x + inset, y + 5, width - inset - 6, UiKit.TEXT_DARK, false);
     }
 }

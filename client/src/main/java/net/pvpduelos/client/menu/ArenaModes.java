@@ -3,8 +3,9 @@ package net.pvpduelos.client.menu;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
+import net.pvpduelos.client.ui.UiKit;
 
 final class ArenaModes extends DuelPanel {
     private final List<Card> arenas = new ArrayList<>();
@@ -35,7 +36,7 @@ final class ArenaModes extends DuelPanel {
         int half = (panelWidth - 30) / 2;
         int footer = top + panelHeight - 24;
         action("Cerrar", this::onClose, left + 12, footer, half);
-        kits = action("Kits del torneo", () -> minecraft.setScreen(new FeatureModes(FeatureModes.Feature.TOURNAMENT_KITS, this)),
+        kits = action("Kits del torneo", () -> minecraft.gui.setScreen(new FeatureModes(FeatureModes.Feature.TOURNAMENT_KITS, this)),
                 left + 18 + half, footer, half);
         updateArenaButtons();
     }
@@ -70,10 +71,28 @@ final class ArenaModes extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
-        if (opening != null && System.nanoTime() - openedRequestAt >= 7_000_000_000L) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        if (opening == null) return;
+        long age = System.nanoTime() - openedRequestAt;
+        if (age >= 7_000_000_000L) {
             editFailed(requestId, "Paper no confirmó la entrada. Puedes reintentar.");
             request("modmenu estado");
+            return;
+        }
+        for (int i = 0; i < Mode.ALL.length; i++) {
+            if (opening != Mode.ALL[i]) continue;
+            Card card = arenas.get(i);
+            int x = card.visualLeft() + 5;
+            int right = x + card.getWidth() - 10;
+            int y = card.visualBottom() - 3;
+            float motion = UiKit.motion(minecraft);
+            float phase = (age % 900_000_000L) / 900_000_000f;
+            UiKit.fadeLine(graphics, x, right, y, UiKit.alpha(opening.accent(), .46f), .18f, .18f);
+            if (motion > 0f) {
+                int tip = x + Math.round((right - x) * phase);
+                UiKit.glow(graphics, tip, y, 6f, UiKit.alpha(opening.accent(), .65f * motion));
+            }
+            break;
         }
     }
 

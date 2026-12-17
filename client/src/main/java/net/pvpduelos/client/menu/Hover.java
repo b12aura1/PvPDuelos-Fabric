@@ -1,9 +1,11 @@
 package net.pvpduelos.client.menu;
 
 import net.minecraft.client.Minecraft;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.pvpduelos.client.ClientSettings;
 import net.pvpduelos.client.ui.UiKit;
 
-/** Transición de hover de 120 ms con curva suave, independiente de los FPS. */
+/** Respuesta visual de foco y pulsación de los controles del menú. */
 final class Hover {
     private float value;
     private long last = System.nanoTime();
@@ -40,41 +42,52 @@ final class Hover {
 
     float update(boolean active) {
         long now = System.nanoTime();
-        float step = Math.min(1f, (now - last) / 120_000_000f);
+        float elapsed = Math.min(.05f, (now - last) / 1_000_000_000f);
         last = now;
-        value = Math.clamp(value + (active ? step : -step), 0f, 1f);
-        return UiKit.ease(value);
+        float target = active ? 1f : 0f;
+        float speed = active ? 24f : 16f;
+        if (ClientSettings.motion() == ClientSettings.Motion.OFF) value = target;
+        else value += (target - value) * (1f - (float) Math.exp(-elapsed * speed));
+        if (Math.abs(target - value) < .002f) value = target;
+        return value;
     }
 
-    private long pressedAt;
-    private long releasedAt;
+    /** Anticipación, impulso y regreso a la posición de reposo del objeto. */
+    static void animateIcon(GuiGraphicsExtractor g, float x, float y, float phase, float strength, float direction) {
+        if (strength <= .001f || phase <= 0f || phase >= 1f) return;
+        float draw = UiKit.settle(phase / .24f);
+        float swing = UiKit.settle((phase - .20f) / .32f);
+        float rest = UiKit.settle((phase - .48f) / .52f);
+        float angle = (-.38f * draw + .62f * swing - .24f * rest) * direction * strength;
+        float lift = (draw - rest) * strength;
+        float scale = 1f + .13f * lift;
+        g.pose().translate(x, y - 1.9f * lift);
+        g.pose().rotate(angle);
+        g.pose().scale(scale, scale);
+        g.pose().translate(-x, -y);
+    }
+
+    float phase() {
+        return (System.nanoTime() - since) / 520_000_000f;
+    }
+
+    private long pressFrame;
     private float depth;
 
-    /** Escala de pulsación: se encoge al mantener el clic y rebota con muelle al soltar. */
+    /** La pulsación y su salida parten siempre de la escala que ya tiene el control. */
     float press(boolean hovered, float motion) {
-        if (motion == 0f) {
-            pressedAt = 0;
-            releasedAt = 0;
+        long now = System.nanoTime();
+        float elapsed = pressFrame == 0 ? 0f : Math.min(.05f, (now - pressFrame) / 1_000_000_000f);
+        pressFrame = now;
+        if (motion <= 0f) {
             depth = 0f;
             return 1f;
         }
         boolean pressed = hovered && Minecraft.getInstance().mouseHandler.isLeftPressed();
-        long now = System.nanoTime();
-        if (pressed) {
-            if (pressedAt == 0) pressedAt = now;
-            depth = UiKit.ease((now - pressedAt) / 85_000_000f);
-            return 1f - .05f * depth * motion;
-        }
-        if (pressedAt != 0) {
-            pressedAt = 0;
-            releasedAt = now;
-        }
-        if (releasedAt == 0) return 1f;
-        float t = (now - releasedAt) / 1_000_000_000f;
-        if (t >= 0.6f) {
-            depth = 0f;
-            return 1f;
-        }
-        return 1f - .05f * depth * motion * (1f - UiKit.spring(t));
+        float target = pressed ? 1f : 0f;
+        float speed = pressed ? 36f : 23f;
+        depth += (target - depth) * (1f - (float) Math.exp(-elapsed * speed));
+        if (Math.abs(target - depth) < .002f) depth = target;
+        return 1f - .05f * depth * motion;
     }
 }

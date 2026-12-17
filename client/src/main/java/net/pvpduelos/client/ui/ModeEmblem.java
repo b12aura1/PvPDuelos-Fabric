@@ -1,15 +1,12 @@
 package net.pvpduelos.client.ui;
 
-import java.util.HashMap;
 import java.util.Map;
-import net.minecraft.client.gui.GuiGraphics;
-import net.minecraft.client.renderer.RenderPipelines;
-import net.minecraft.resources.Identifier;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 
 /**
- * Icono de modo: placa del color del modo con el ítem de Minecraft encima.
+ * Icono de modo dibujado con el ítem de Minecraft.
  * El ítem se dibuja a escala entera siempre que cabe, para que el pixel art se vea nítido.
  */
 public final class ModeEmblem {
@@ -20,22 +17,12 @@ public final class ModeEmblem {
             "sword", new ItemStack(Items.DIAMOND_SWORD),
             "uhc", new ItemStack(Items.GOLDEN_APPLE),
             "crystal", new ItemStack(Items.END_CRYSTAL));
-    /** Identificadores precalculados {32 px, 64 px, 128 px} por modo. */
-    private static final Map<String, Identifier[]> TEXTURES = new HashMap<>();
-
-    static {
-        for (String mode : ITEMS.keySet()) {
-            TEXTURES.put(mode, new Identifier[] {
-                    Identifier.fromNamespaceAndPath("pvpduelos", "textures/gui/modes/" + mode + "_32.png"),
-                    Identifier.fromNamespaceAndPath("pvpduelos", "textures/gui/modes/" + mode + "_64.png"),
-                    Identifier.fromNamespaceAndPath("pvpduelos", "textures/gui/modes/" + mode + "_128.png")});
-        }
-    }
-
     private ModeEmblem() {}
 
-    private static void animate(GuiGraphics g, String command, float k) {
-        float t = (System.nanoTime() % 3_600_000_000_000L) / 1_000_000_000f;
+    private static final long ANIMATION_STARTED_AT = System.nanoTime();
+
+    private static void animate(GuiGraphicsExtractor g, String command, float k) {
+        double t = (System.nanoTime() - ANIMATION_STARTED_AT) / 1_000_000_000.0;
         switch (command) {
             case "mace" -> g.pose().rotate(-.38f * k * (float) Math.max(0d, Math.sin(t * 6f)));
             case "spear" -> {
@@ -62,12 +49,12 @@ public final class ModeEmblem {
         return command != null && ITEMS.containsKey(command);
     }
 
-    public static void draw(GuiGraphics g, String command, float x, float y, float size) {
+    public static void draw(GuiGraphicsExtractor g, String command, float x, float y, float size) {
         draw(g, command, x, y, size, 1f);
     }
 
-    /** Dibuja placa e ítem con su esquina superior izquierda en (x, y) y lado {@code size}. Con poca opacidad solo la placa. */
-    public static void draw(GuiGraphics g, String command, float x, float y, float size, float alpha) {
+    /** Dibuja un ítem de Minecraft en el cuadro indicado. */
+    public static void draw(GuiGraphicsExtractor g, String command, float x, float y, float size, float alpha) {
         draw(g, command, x, y, size, alpha, 0f);
     }
 
@@ -75,27 +62,16 @@ public final class ModeEmblem {
      * Como {@link #draw}, y con {@code wiggle} &gt; 0 el ítem se mueve como su arma: el mazo golpea, la lanza embiste,
      * el hacha y la espada oscilan, la manzana bota y el cristal gira.
      */
-    public static void draw(GuiGraphics g, String command, float x, float y, float size, float alpha, float wiggle) {
-        if (!has(command) || size < 4 || alpha <= .02f) return;
-        float physical = size * UiKit.guiScale();
-        int index = physical > 64 ? 2 : physical > 32 ? 1 : 0;
-        int texture = 32 << index;
-        Identifier id = TEXTURES.get(command)[index];
-        g.pose().pushMatrix();
-        g.pose().translate(x, y);
-        float scale = size / texture;
-        g.pose().scale(scale, scale);
-        g.blit(RenderPipelines.GUI_TEXTURED, id, 0, 0, 0f, 0f, texture, texture, texture, texture, UiKit.alpha(0xFFFFFFFF, alpha));
-        g.pose().popMatrix();
-        if (alpha < .99f) return;
+    public static void draw(GuiGraphicsExtractor g, String command, float x, float y, float size, float alpha, float wiggle) {
+        if (!has(command) || size < 4 || alpha < .5f) return;
         // Escala entera (1×, 2×, 3×…) si el ítem cabe al menos a 16 px; si no, se reduce a lo que quepa.
-        float room = size * .78f;
+        float room = size * .9f;
         float itemScale = room >= 16f ? (float) Math.floor(room / 16f) : room / 16f;
         g.pose().pushMatrix();
         g.pose().translate(Math.round(x + size / 2f), Math.round(y + size / 2f));
         if (wiggle > .01f) animate(g, command, Math.min(1f, wiggle));
         g.pose().scale(itemScale, itemScale);
-        g.renderItem(ITEMS.get(command), -8, -8);
+        g.item(ITEMS.get(command), -8, -8);
         g.pose().popMatrix();
     }
 }

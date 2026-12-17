@@ -1,9 +1,10 @@
 package net.pvpduelos.client.menu;
 
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.pvpduelos.client.menu.Session.RematchOffer;
+import net.pvpduelos.client.ui.ModeEmblem;
 import net.pvpduelos.client.ui.UiKit;
 
 final class RematchScreen extends DuelPanel {
@@ -35,14 +36,23 @@ final class RematchScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
-        ask.active = valid();
-        String line = ask.active ? offer.rival() + "  ·  " + offer.mode() : "No hay una revancha vigente.";
-        graphics.drawCenteredString(font, UiKit.text(font.plainSubstrByWidth(line, panelWidth - 24)),
-                left + panelWidth / 2, top + 48, UiKit.TEXT_DARK);
-        if (!feedback.isEmpty()) {
-            graphics.drawCenteredString(font, UiKit.text(font.plainSubstrByWidth(feedback, panelWidth - 24)),
-                    left + panelWidth / 2, top + 68, UiKit.TEXT_MUTED);
-        }
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
+        boolean available = valid();
+        ask.active = available;
+        int x = left + 12;
+        int right = left + panelWidth - 12;
+        int y = top + 43;
+        Mode mode = TryPvPBridge.resolveMode(offer.mode());
+        int tone = available ? mode.accent() : UiKit.TEXT_MUTED;
+        UiKit.framed(graphics, x, y, right, y + 41, 7,
+                UiKit.mix(UiKit.OUTLINE, tone, .38f), UiKit.mix(UiKit.WELL, tone, .10f), UiKit.PANEL_SHADE);
+        boolean hasEmblem = right - x >= 160;
+        if (hasEmblem) ModeEmblem.draw(graphics, mode.command(), x + 8, y + 9, 23);
+        int textX = x + (hasEmblem ? 38 : 8);
+        UiKit.fittedText(graphics, font, available ? offer.rival() + " · " + offer.mode() : "Revancha no disponible",
+                textX, y + 8, right - textX - 8, UiKit.TEXT_DARK, false);
+        long secondsLeft = Math.max(0L, Math.ceilDiv(offer.deadline() - System.nanoTime(), 1_000_000_000L));
+        String detail = !feedback.isEmpty() ? feedback : available ? "Disponible durante " + secondsLeft + " s" : "La invitación ha terminado";
+        UiKit.fittedText(graphics, font, detail, textX, y + 22, right - textX - 8, tone, false);
     }
 }

@@ -1,11 +1,12 @@
 package net.pvpduelos.client.menu;
 
+import com.mojang.blaze3d.platform.InputConstants;
 import com.google.gson.JsonObject;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.function.Supplier;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.client.input.MouseButtonEvent;
@@ -87,7 +88,7 @@ final class KitScreen extends DuelPanel {
         gridRight = left + panelWidth - 12;
         // Casillas cuadradas: tan grandes como quepan (inventario 3 filas + barra rápida, con sus títulos).
         int availableHeight = statusY - 6 - contentTop - 12 - 14 - 11;
-        int cell = Math.clamp(Math.min((gridRight - gridLeft) / 9, availableHeight / 4), 16, 30);
+        int cell = Math.clamp(Math.min((gridRight - gridLeft) / 9, availableHeight / 4), 7, 30);
         int size = cell - 3;
         slotSize = size;
         int gridWidth = cell * 8 + size;
@@ -111,7 +112,7 @@ final class KitScreen extends DuelPanel {
                 }
 
                 @Override
-                protected void renderContents(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+                protected void extractContents(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
                     active = canEdit();
                     float h = hover.update(active && isHoveredOrFocused());
                     if (hover.entered(active && isHovered())) UiSound.hover();
@@ -123,19 +124,15 @@ final class KitScreen extends DuelPanel {
                     float since = seconds();
                     float appear = motion > 0f && since < 1f ? UiKit.ease((since - .08f - (index % 9) * .02f - (hotbar ? .1f : 0f)) / .3f) : 1f;
                     float pulse = picked ? (.5f + .5f * (float) Math.sin(since * 6)) * motion : 0f;
-                    float shift = (1f - appear) * 6f - (h > 0f ? h * motion : 0f);
-                    boolean moved = shift != 0f;
-                    if (moved) {
-                        graphics.pose().pushMatrix();
-                        graphics.pose().translate(0, shift);
-                    }
                     int edge = picked || target ? accent : UiKit.mix(UiKit.WELL_EDGE, accent, (hotbar ? .25f : .1f) + .5f * h);
                     int topFill = picked ? UiKit.mix(UiKit.WELL, accent, .32f + .15f * pulse)
                             : UiKit.mix(UiKit.WELL, accent, (hotbar ? .10f : .04f) + .12f * h + (target ? .15f : 0f));
                     if (picked || target) {
                         UiKit.glow(graphics, x + size / 2f, y + size / 2f, size * .95f, UiKit.alpha(accent, (target ? .25f : .35f) + .2f * pulse));
                     }
-                    UiKit.framed(graphics, x, y, x + size, y + size, 4, edge, topFill, UiKit.mix(UiKit.PANEL_SHADE, accent, .03f));
+                    UiKit.framed(graphics, x, y, x + size, y + size, Math.min(4, size / 2),
+                            UiKit.mix(UiKit.WELL_EDGE, edge, picked || target ? 1f : .55f + .45f * appear),
+                            topFill, UiKit.mix(UiKit.PANEL_SHADE, accent, .03f));
                     // Solo la casilla activa lleva velo: en las 36 era caro.
                     if (h > .02f || picked || target) {
                         UiKit.sheen(graphics, x + 1, y + 1, x + size - 1, y + size / 2, 3, 0xFFFFFFFF, .05f + .08f * h);
@@ -144,15 +141,16 @@ final class KitScreen extends DuelPanel {
                             && (index == swapFrom || index == swapTo);
                     if (!flying) {
                         var stack = Session.kitItem(mode, index);
-                        float scale = Math.clamp((size - 5) / 16f, .6f, 1.5f) * (1f + .1f * h * motion) * (picked ? .9f : 1f);
+                        float scale = Math.clamp((size - 2) / 16f, .12f, 1.5f)
+                                * (1f + .06f * h * motion) * (picked ? .9f : 1f)
+                                * (1f - .25f * (1f - appear) * motion);
                         graphics.pose().pushMatrix();
                         graphics.pose().translate(x + size / 2f, y + size / 2f);
                         graphics.pose().scale(scale, scale);
-                        graphics.renderItem(stack, -8, -8);
-                        graphics.renderItemDecorations(font, stack, -8, -8);
+                        graphics.item(stack, -8, -8);
+                        graphics.itemDecorations(font, stack, -8, -8);
                         graphics.pose().popMatrix();
                     }
-                    if (moved) graphics.pose().popMatrix();
                 }
             });
         }
@@ -162,7 +160,7 @@ final class KitScreen extends DuelPanel {
             else onClose();
         }, left + 12, footer, third);
         resetButton = action("Restaurar orden", this::resetOrder, left + 17 + third, footer, third);
-        action("Otro modo", () -> minecraft.setScreen(new FeatureModes(FeatureModes.Feature.EDIT_KIT, parent)), left + 22 + 2 * third, footer, third);
+        action("Otro modo", () -> minecraft.gui.setScreen(new FeatureModes(FeatureModes.Feature.EDIT_KIT, parent)), left + 22 + 2 * third, footer, third);
     }
 
     @Override
@@ -184,7 +182,7 @@ final class KitScreen extends DuelPanel {
     private static final int[] EQUIPMENT_SLOTS = {39, 38, 37, 36, 40};
 
     /** Escenario con la skin llevando el equipo del kit y una columna con armadura y mano izquierda. */
-    private void renderStage(GuiGraphics graphics, int mouseX, int mouseY) {
+    private void renderStage(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
         int x = stageX1;
         int right = stageX2;
         int y = stageY1;
@@ -218,7 +216,7 @@ final class KitScreen extends DuelPanel {
                 graphics.pose().pushMatrix();
                 graphics.pose().translate(columnX + chip / 2f, cy + chip / 2f);
                 graphics.pose().scale(.8f, .8f);
-                graphics.renderItem(stack, -8, -8);
+                graphics.item(stack, -8, -8);
                 graphics.pose().popMatrix();
             }
             if (mouseX >= columnX && mouseX < columnX + chip && mouseY >= cy && mouseY < cy + chip) {
@@ -237,8 +235,10 @@ final class KitScreen extends DuelPanel {
         float feet = mid + size * .96f;
         float yaw = stage.update(motion) + (float) Math.sin(time * .7) * 7f * motion;
         SkinStage.pedestal(graphics, middle, feet, size * .62f, accent, time, motion, false);
-        SkinStage.renderLookingAt(graphics, x + 4, areaTop, stageRight, areaBottom, size, .0625f, portrait, yaw,
-                mouseX, mouseY, SkinStage.Stance.IDLE, time);
+        boolean overSkin = mouseX >= x + 4 && mouseX < stageRight && mouseY >= areaTop && mouseY < areaBottom;
+        var act = stage.react(portrait, SkinStage.Stance.CHEST, SkinStage.Stance.GUARD, overSkin, motion);
+        stage.renderPreview(graphics, x + 4, areaTop, stageRight, areaBottom, size, .0625f, portrait, yaw,
+                mouseX, mouseY, act == null ? SkinStage.stanceFor(mode.command()) : stage.act, time, act);
         SkinStage.pedestal(graphics, middle, feet, size * .62f, accent, time, motion, true);
     }
 
@@ -256,7 +256,7 @@ final class KitScreen extends DuelPanel {
 
     @Override
     public boolean mouseClicked(MouseButtonEvent event, boolean doubleClick) {
-        boolean mayDrag = event.button() == 0 && canEdit() && selected < 0;
+        boolean mayDrag = event.button() == InputConstants.MOUSE_BUTTON_LEFT && canEdit() && selected < 0;
         int pressed = mayDrag ? slotAt(panelX(event.x()), panelY(event.y())) : -1;
         boolean handled = super.mouseClicked(event, doubleClick);
         if (pressed >= 0 && selected == pressed) {
@@ -268,7 +268,7 @@ final class KitScreen extends DuelPanel {
 
     @Override
     public boolean mouseDragged(MouseButtonEvent event, double deltaX, double deltaY) {
-        if (event.button() == 0 && dragSource >= 0 && selected == dragSource) {
+        if (event.button() == InputConstants.MOUSE_BUTTON_LEFT && dragSource >= 0 && selected == dragSource) {
             draggingItem |= slotAt(panelX(event.x()), panelY(event.y())) != dragSource;
             return true;
         }
@@ -277,7 +277,7 @@ final class KitScreen extends DuelPanel {
 
     @Override
     public boolean mouseReleased(MouseButtonEvent event) {
-        if (event.button() != 0 || dragSource < 0) return super.mouseReleased(event);
+        if (event.button() != InputConstants.MOUSE_BUTTON_LEFT || dragSource < 0) return super.mouseReleased(event);
         int source = dragSource;
         dragSource = -1;
         boolean dropped = draggingItem;
@@ -351,7 +351,7 @@ final class KitScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         if (pendingSince != 0 && System.nanoTime() - pendingSince >= 5_000_000_000L) {
             if (refreshing) {
                 ready = false;
@@ -404,7 +404,7 @@ final class KitScreen extends DuelPanel {
                 graphics.pose().pushMatrix();
                 graphics.pose().translate(tipX + 6, tipY + 6);
                 graphics.pose().scale(1.1f, 1.1f);
-                graphics.renderItem(held, -8, -8);
+                graphics.item(held, -8, -8);
                 graphics.pose().popMatrix();
             }
         } else if (hovered >= 0 && !Session.kitItem(mode, hovered).isEmpty()) {
@@ -430,28 +430,42 @@ final class KitScreen extends DuelPanel {
             color = UiKit.ACCENT_LIGHT;
         }
         int center = left + panelWidth / 2;
-        int half = Math.min(panelWidth / 2 - 14, UiKit.width(font, status) / 2 + 12);
+        boolean signal = pendingSince != 0 || savedAt != 0 && color == 0xFF9FD5AC;
+        int rim = Math.max(0, panelWidth / 2 - 14);
+        int half = Math.min(rim, UiKit.width(font, status) / 2 + (signal ? 20 : 12));
+        boolean showSignal = signal && half >= 24;
         UiKit.framed(graphics, center - half, statusY, center + half, statusY + 14, 5, UiKit.mix(UiKit.WELL_EDGE, color, .35f),
                 UiKit.mix(UiKit.WELL, color, .06f), UiKit.PANEL_SHADE);
-        if (pendingSince != 0 && motion > 0f) {
-            float spin = seconds() * 1.4f % 1f;
-            UiKit.arcs(graphics, center - half + 8, statusY + 7, 3.5f, 1.4f, new float[] {0f, spin, Math.min(1f, spin + .3f), 1.0001f},
-                    new int[] {0, 0, color, 0});
+        if (showSignal) {
+            int iconX = center - half + 7;
+            if (pendingSince != 0) {
+                float age = (System.nanoTime() - pendingSince) / 1_000_000_000f;
+                for (int i = 0; i < 3; i++) {
+                    float phase = (age * 1.7f + i / 3f) % 1f;
+                    float glow = .50f + UiKit.lightPulse(phase, motion) * .50f;
+                    int px = iconX + i * 4;
+                    graphics.fill(px, statusY + 6, px + 2, statusY + 8, UiKit.alpha(color, glow));
+                }
+            } else {
+                UiKit.line(graphics, iconX + 1, statusY + 7, iconX + 4, statusY + 10, 1, color);
+                UiKit.line(graphics, iconX + 4, statusY + 10, iconX + 9, statusY + 4, 1, color);
+            }
         }
         if (savedAt != 0 && motion > 0f) {
             float pulse = UiKit.lightPulse((System.nanoTime() - savedAt) / 600_000_000f, motion);
             UiKit.glowEllipse(graphics, center, statusY + 7f, half * .9f, 11f, UiKit.alpha(color, pulse * .4f));
         }
-        UiKit.fittedText(graphics, font, status, center, statusY + 3, half * 2 - 22, color, true);
+        UiKit.fittedText(graphics, font, status, center + (showSignal ? 8 : 0),
+                statusY + 3, half * 2 - (showSignal ? 29 : 16), color, true);
     }
 
-    private void sectionTitle(GuiGraphics graphics, String title, int y, int color) {
+    private void sectionTitle(GuiGraphicsExtractor graphics, String title, int y, int color) {
         int width = UiKit.width(font, title);
         UiKit.fittedText(graphics, font, title, gridLeft, y, gridRight - gridLeft, color, false);
         UiKit.fadeLine(graphics, gridLeft + width + 6, gridRight, y + 4, UiKit.alpha(UiKit.WELL_EDGE, .9f), 0f, .9f);
     }
 
-    private void drawFlying(GuiGraphics graphics, ItemStack stack, int from, int to, float t, float arc) {
+    private void drawFlying(GuiGraphicsExtractor graphics, ItemStack stack, int from, int to, float t, float arc) {
         if (stack == null || stack.isEmpty()) return;
         float x = slotX[from] + (slotX[to] - slotX[from]) * t + slotSize / 2f;
         float y = slotY[from] + (slotY[to] - slotY[from]) * t + slotSize / 2f - arc;
@@ -459,12 +473,11 @@ final class KitScreen extends DuelPanel {
         graphics.pose().pushMatrix();
         graphics.pose().translate(x, y);
         graphics.pose().scale(scale, scale);
-        graphics.renderItem(stack, -8, -8);
+        graphics.item(stack, -8, -8);
         graphics.pose().popMatrix();
     }
 
     private void updateLabel(Button button, String label) {
-        String caption = font.plainSubstrByWidth(label, Math.max(0, button.getWidth() - 8));
-        if (!caption.equals(button.getMessage().getString())) button.setMessage(Component.literal(caption));
+        if (!label.equals(button.getMessage().getString())) button.setMessage(Component.literal(label));
     }
 }

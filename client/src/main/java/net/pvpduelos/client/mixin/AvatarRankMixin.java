@@ -5,7 +5,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.entity.player.AvatarRenderer;
 import net.minecraft.client.renderer.entity.state.AvatarRenderState;
-import net.minecraft.client.renderer.state.CameraRenderState;
+import net.minecraft.client.renderer.state.level.CameraRenderState;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.scores.DisplaySlot;
 import org.spongepowered.asm.mixin.Mixin;
@@ -16,20 +16,26 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Mixin(AvatarRenderer.class)
 abstract class AvatarRankMixin {
-    @Inject(method = "submitNameTag(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/CameraRenderState;)V", at = @At("HEAD"))
+    @Unique private AvatarRenderState pvpduelos$swappedState;
+
+    @Inject(method = "submitNameTag(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V", at = @At("HEAD"))
     private void pvpduelos$drawRankAboveName(AvatarRenderState state, PoseStack pose,
             SubmitNodeCollector collector, CameraRenderState camera, CallbackInfo ci) {
         var level = Minecraft.getInstance().level;
         if (level == null || state.nameTag == null || !pvpduelos$isRank(state.scoreText)) return;
         var objective = level.getScoreboard().getDisplayObjective(DisplaySlot.BELOW_NAME);
-        if (objective != null && "pvpduelos_rank".equals(objective.getName())) pvpduelos$swap(state);
+        if (objective != null && "pvpduelos_rank".equals(objective.getName())) {
+            pvpduelos$swap(state);
+            pvpduelos$swappedState = state;
+        }
     }
 
-    @Inject(method = "submitNameTag(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/CameraRenderState;)V", at = @At("RETURN"))
+    @Inject(method = "submitNameTag(Lnet/minecraft/client/renderer/entity/state/AvatarRenderState;Lcom/mojang/blaze3d/vertex/PoseStack;Lnet/minecraft/client/renderer/SubmitNodeCollector;Lnet/minecraft/client/renderer/state/level/CameraRenderState;)V", at = @At("RETURN"))
     private void pvpduelos$restoreLabels(AvatarRenderState state, PoseStack pose,
             SubmitNodeCollector collector, CameraRenderState camera, CallbackInfo ci) {
-        if (state.scoreText != null && pvpduelos$isRank(state.nameTag) && !pvpduelos$isRank(state.scoreText)) {
+        if (pvpduelos$swappedState == state) {
             pvpduelos$swap(state);
+            pvpduelos$swappedState = null;
         }
     }
 

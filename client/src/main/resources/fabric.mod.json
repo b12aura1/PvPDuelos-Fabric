@@ -4,13 +4,16 @@
   "version": "${version}",
   "name": "PvP Duelos",
   "environment": "client",
-  "entrypoints": {"client": ["net.pvpduelos.client.DuelsClient"]},
+  "entrypoints": {
+    "client": ["net.pvpduelos.client.DuelsClient"],
+    "modmenu": ["net.pvpduelos.client.menu.ModMenuIntegration"]
+  },
   "mixins": ["pvpduelos.mixins.json"],
   "depends": {
-    "fabricloader": ">=0.18.4",
+    "fabricloader": ">=0.20.1",
     "fabric-api": "*",
-    "player_animation_library": ">=1.1.11",
-    "minecraft": "1.21.11",
-    "java": ">=21"
+    "player_animation_library": ">=1.3.0",
+    "minecraft": "26.3",
+    "java": ">=25"
   }
 }

@@ -1,14 +1,17 @@
 package net.pvpduelos.client.menu;
 
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.world.item.Items;
+import net.pvpduelos.client.ui.UiKit;
 
 final class ArenaTeamSpawns extends DuelPanel {
     private final ArenaEditor editor;
     private Button visitRed;
     private Button visitBlue;
     private Button clear;
+    private Card red;
+    private Card blue;
 
     ArenaTeamSpawns(ArenaEditor editor) {
         super("Apariciones de equipo", "Arena · " + editor.mode.name(), editor);
@@ -21,9 +24,9 @@ final class ArenaTeamSpawns extends DuelPanel {
         int leftButton = left + 12;
         int half = (panelWidth - 30) / 2;
         int rightButton = left + 18 + half;
-        addRenderableWidget(new Card("P3 · Equipo rojo", () -> status(true), Items.RED_BANNER,
+        red = addRenderableWidget(new Card("P3 · Equipo rojo", () -> status(true), Items.BANNER.red(),
                 0xFFFF9D9D, () -> sendCommand("modmenu punto 3"), leftButton, top + 43, half, 34));
-        addRenderableWidget(new Card("P4 · Equipo azul", () -> status(false), Items.BLUE_BANNER,
+        blue = addRenderableWidget(new Card("P4 · Equipo azul", () -> status(false), Items.BANNER.blue(),
                 0xFF8EB8FF, () -> sendCommand("modmenu punto 4"), rightButton, top + 43, half, 34));
         visitRed = action("Ver P3", () -> sendCommand("modmenu verpunto 3"), leftButton, top + 82, half);
         visitBlue = action("Ver P4", () -> sendCommand("modmenu verpunto 4"), rightButton, top + 82, half);
@@ -47,10 +50,23 @@ final class ArenaTeamSpawns extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         updateButtons();
+        var draft = editor.draft();
+        if (draft == null) return;
+        pointStatus(graphics, red, draft.third(), 0xFFFF9D9D);
+        pointStatus(graphics, blue, draft.fourth(), 0xFF8EB8FF);
     }
 
+    private void pointStatus(GuiGraphicsExtractor g, Card card, String status, int tone) {
+        int color = switch (status) {
+            case "READY" -> tone;
+            case "UNSAFE" -> 0xFFF2AA76;
+            case null, default -> UiKit.TEXT_MUTED;
+        };
+        int x = card.visualLeft() + 7;
+        UiKit.fadeLine(g, x, x + card.getWidth() - 14, card.visualBottom() - 2, color, .36f, .36f);
+    }
     private void updateButtons() {
         var current = editor.draft();
         visitRed.active = current != null && "READY".equals(current.third());

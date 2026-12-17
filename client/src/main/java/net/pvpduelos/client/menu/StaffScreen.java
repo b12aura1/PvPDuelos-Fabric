@@ -7,10 +7,10 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.components.EditBox;
-import net.minecraft.client.gui.components.PlayerFaceRenderer;
+import net.minecraft.client.gui.components.PlayerFaceExtractor;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.item.Items;
 import net.pvpduelos.client.ui.ModeEmblem;
@@ -145,7 +145,7 @@ final class StaffScreen extends DuelPanel {
         int tabWidth = (inner - 4 * 5) / 5;
         for (StaffTab choice : StaffTab.values()) {
             Button button = action(choice.label,
-                    () -> { if (choice != tab) minecraft.setScreen(new StaffScreen(choice)); },
+                    () -> { if (choice != tab) minecraft.gui.setScreen(new StaffScreen(choice)); },
                     x + choice.ordinal() * (tabWidth + 5), top + 40, tabWidth);
             if (choice == tab) markTab(button);
         }
@@ -200,7 +200,7 @@ final class StaffScreen extends DuelPanel {
         }, x, y + 134, inner);
     }
 
-    private void renderLobby(GuiGraphics g, int x, int y, int inner) {
+    private void renderLobby(GuiGraphicsExtractor g, int x, int y, int inner) {
         UiKit.fittedText(g, font, "CLASIFICACIONES", x, y + 4, inner / 2, UiKit.ACCENT_LIGHT, false);
         UiKit.fittedText(g, font, staffState.boards() + " colocadas · Colócate donde quieras que aparezca y pulsa «Colocar aquí»",
                 x, y + 16, inner, UiKit.TEXT_MUTED, false);
@@ -222,12 +222,12 @@ final class StaffScreen extends DuelPanel {
         addRenderableWidget(new Card("Arenas", () -> "Editar y publicar arenas", Items.GRASS_BLOCK, 0xFF86E9B9,
                 () -> {
                     request("modmenu estado");
-                    minecraft.setScreen(new ArenaModes());
+                    minecraft.gui.setScreen(new ArenaModes());
                 }, x, cardY, third, 30));
         addRenderableWidget(new Card("Kits", () -> "Kit base de cada modo", Items.CHEST, 0xFFE0A36E,
-                () -> minecraft.setScreen(new FeatureModes(FeatureModes.Feature.TOURNAMENT_KITS, this)), x + third + 5, cardY, third, 30));
+                () -> minecraft.gui.setScreen(new FeatureModes(FeatureModes.Feature.TOURNAMENT_KITS, this)), x + third + 5, cardY, third, 30));
         addRenderableWidget(new Card("Lobby", () -> "Clasificaciones y portales", Items.GOLD_BLOCK, UiKit.ACCENT,
-                () -> minecraft.setScreen(new StaffScreen(StaffTab.LOBBY)), x + 2 * (third + 5), cardY, inner - 2 * (third + 5), 30));
+                () -> minecraft.gui.setScreen(new StaffScreen(StaffTab.LOBBY)), x + 2 * (third + 5), cardY, inner - 2 * (third + 5), 30));
         int annY = cardY + 46;
         int sendWidth = 70;
         announce = new EditBox(font, x, annY, inner - sendWidth - 5, 18, Component.literal("Anuncio"));
@@ -322,13 +322,14 @@ final class StaffScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         int x = left + 12;
         int inner = panelWidth - 24;
         int y = top + 66;
         int footer = top + panelHeight - 24;
         if (staffState == null) {
-            statusLine(graphics, x + inner / 2, y + 30, inner, "Consultando el servidor…", true);
+            statusLine(graphics, x + inner / 2, y + 5, inner, "Consultando el servidor…", true);
+            skeleton(graphics, x, y + 26, x + inner, 20, 5, 3);
             return;
         }
         switch (tab) {
@@ -340,17 +341,20 @@ final class StaffScreen extends DuelPanel {
         }
     }
 
-    private void stat(GuiGraphics g, int x, int y, int w, String label, String value, int color) {
+    private void stat(GuiGraphicsExtractor g, int x, int y, int w, String label, String value, int color) {
         UiKit.framed(g, x, y, x + w, y + 32, 6, UiKit.mix(UiKit.OUTLINE, color, .4f),
                 UiKit.mix(UiKit.PANEL_LIGHT, color, .10f), UiKit.PANEL_SHADE);
+        UiKit.cinematicSweep(g, x + 3, y + 2, x + w - 3, y + 18, color, 1,
+                (seconds() - .05f) / .51f, UiKit.motion(minecraft) * .54f);
         g.pose().pushMatrix();
-        UiKit.scaleAround(g, x + w / 2f, y + 9, 1.5f);
-        g.drawCenteredString(font, UiKit.text(value), x + w / 2, y + 5, color);
+        float scale = Math.min(1.5f, Math.max(1, w - 10) / (float) Math.max(1, UiKit.width(font, value)));
+        UiKit.scaleAround(g, x + w / 2f, y + 9, scale);
+        g.centeredText(font, UiKit.text(value), x + w / 2, y + 5, color);
         g.pose().popMatrix();
         UiKit.fittedText(g, font, label, x + w / 2, y + 21, w - 8, UiKit.TEXT_MUTED, true);
     }
 
-    private void renderSummary(GuiGraphics g, int x, int y, int inner) {
+    private void renderSummary(GuiGraphicsExtractor g, int x, int y, int inner) {
         var state = staffState;
         int w = (inner - 15) / 4;
         stat(g, x, y, w, "Conectados", Integer.toString(state.online()), 0xFF86E9B9);
@@ -360,7 +364,7 @@ final class StaffScreen extends DuelPanel {
         UiKit.fittedText(g, font, "Anuncio global (título y chat para todos)", x, y + 76, inner, UiKit.TEXT_MUTED, false);
     }
 
-    private void renderMatches(GuiGraphics g, int x, int y, int inner, int footer) {
+    private void renderMatches(GuiGraphicsExtractor g, int x, int y, int inner, int footer) {
         var matches = staffState.matches();
         if (matches.isEmpty()) {
             emptyState(g, x + inner / 2, y + 10, "observe", "No hay duelos en curso", "Aquí aparecerán en cuanto empiece uno.", 0xFF86AAFF);
@@ -386,7 +390,7 @@ final class StaffScreen extends DuelPanel {
         }
     }
 
-    private void renderPlayer(GuiGraphics g, int x, int y, int inner, int bottom) {
+    private void renderPlayer(GuiGraphicsExtractor g, int x, int y, int inner, int bottom) {
         var info = staffPlayer;
         if (info == null) {
             statusLine(g, x + inner / 2, y + 20, inner, "Busca un jugador por su nombre.", false);
@@ -401,7 +405,7 @@ final class StaffScreen extends DuelPanel {
         var player = connection == null ? null : Players.playerInfo(info.name());
         int textX = x + 8;
         if (player != null) {
-            PlayerFaceRenderer.draw(g, player.getSkin(), x + 6, y + 5, 24);
+            PlayerFaceExtractor.extractRenderState(g, player.getSkin(), x + 6, y + 5, 24);
             textX = x + 38;
         }
         UiKit.fittedText(g, font, info.name(), textX, y + 6, inner / 2, UiKit.TEXT_DARK, false);
@@ -428,7 +432,7 @@ final class StaffScreen extends DuelPanel {
         }
     }
 
-    private void renderQueues(GuiGraphics g, int x, int y, int inner, int footer) {
+    private void renderQueues(GuiGraphicsExtractor g, int x, int y, int inner, int footer) {
         var queues = staffState.queues();
         int row = Math.clamp((footer - 6 - y) / Math.max(1, queues.size()), 20, 30);
         int textRight = x + inner - 3 * 64 - 6;

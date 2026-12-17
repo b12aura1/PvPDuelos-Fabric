@@ -3,7 +3,7 @@ package net.pvpduelos.client.menu;
 import com.google.gson.JsonObject;
 import java.util.List;
 import java.util.UUID;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
 import net.minecraft.network.chat.Component;
@@ -19,6 +19,7 @@ final class CaptureKitScreen extends DuelPanel {
     private List<ItemStack> preview;
     private String previewId;
     private long requestedAt;
+    private long previewReceivedAt;
     private long savingSince;
     private boolean canSave;
     private boolean eligible;
@@ -108,6 +109,7 @@ final class CaptureKitScreen extends DuelPanel {
         var items = payload.getAsJsonArray("items");
         if (items == null || items.size() != 41) return;
         preview = ServerBridge.readKitItems(items);
+        previewReceivedAt = System.nanoTime();
         eligible = payload.get("eligible").getAsBoolean();
         canSave = eligible && payload.get("hasItems").getAsBoolean();
         confirmedCapture = payload.has("confirmedCapture") && payload.get("confirmedCapture").getAsBoolean();
@@ -169,7 +171,7 @@ final class CaptureKitScreen extends DuelPanel {
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         if (save == null) return;
         updateSave();
         if (reloadAt != 0 && System.nanoTime() - reloadAt >= 0) {
@@ -185,10 +187,21 @@ final class CaptureKitScreen extends DuelPanel {
         if (preview == null) return;
         int center = left + stageWidth + (panelWidth - stageWidth) / 2;
         int start = center - (9 * cell) / 2;
+        float reveal = (System.nanoTime() - previewReceivedAt) / 540_000_000f;
+        float motion = UiKit.motion(minecraft);
+        UiKit.cinematicSweep(graphics, start, top + 41, start + 9 * cell, top + 46 + 5 * cell,
+                mode.accent(), 1, reveal, motion * .64f);
         for (int row = 0; row < 4; row++) {
             int firstSlot = row == 3 ? 0 : 9 + row * 9;
             for (int column = 0; column < 9; column++) {
-                slot(graphics, preview.get(firstSlot + column), start + column * cell, top + 42 + row * cell, row == 3);
+                ItemStack item = preview.get(firstSlot + column);
+                int x = start + column * cell;
+                int y = top + 42 + row * cell;
+                slot(graphics, item, x, y, row == 3);
+                if (!item.isEmpty() && mouseX >= x && mouseX < x + cell && mouseY >= y && mouseY < y + cell) {
+                    UiKit.rimLight(graphics, x + 1, x + cell - 1, y + 1, mode.accent(), .85f);
+                    menuTooltip(List.of(item.getHoverName()), screenX(mouseX), screenY(mouseY));
+                }
             }
         }
         int gearStart = center - (5 * cell) / 2;
@@ -198,7 +211,7 @@ final class CaptureKitScreen extends DuelPanel {
     }
 
     /** Skin con el equipo de la vista previa: armadura, mano izquierda y el primer objeto de la barra. */
-    private void renderKitStage(GuiGraphics graphics, int mouseX, int mouseY) {
+    private void renderKitStage(GuiGraphicsExtractor graphics, int mouseX, int mouseY) {
         int x = left + 12;
         int right = x + stageWidth - 8;
         int y = top + 42;
@@ -223,15 +236,17 @@ final class CaptureKitScreen extends DuelPanel {
         float feet = mid + size * .96f;
         float yaw = stage.update(motion) + (float) Math.sin(time * .7) * 6f * motion;
         SkinStage.pedestal(graphics, middle, feet, size * .6f, accent, time, motion, false);
-        SkinStage.renderLookingAt(graphics, x + 4, y + 4, right - 4, bottom - 12, size, .0625f, portrait, yaw,
-                mouseX, mouseY, SkinStage.Stance.IDLE, time);
+        boolean overSkin = mouseX >= x + 4 && mouseX < right - 4 && mouseY >= y + 4 && mouseY < bottom - 12;
+        var act = stage.react(portrait, SkinStage.Stance.GUARD, SkinStage.Stance.CHEST, overSkin, motion);
+        stage.renderPreview(graphics, x + 4, y + 4, right - 4, bottom - 12, size, .0625f, portrait, yaw,
+                mouseX, mouseY, act == null ? SkinStage.stanceFor(mode.command()) : stage.act, time, act);
         SkinStage.pedestal(graphics, middle, feet, size * .6f, accent, time, motion, true);
         boolean custom = StaffScreen.staffState != null && StaffScreen.staffState.customKits().contains(mode.command());
         UiKit.fittedText(graphics, font, custom ? "Kit personalizado" : "Kit de serie", middle, bottom - 10, right - x - 8,
                 custom ? UiKit.ACCENT_LIGHT : UiKit.TEXT_MUTED, true);
     }
 
-    private void slot(GuiGraphics graphics, ItemStack stack, int x, int y, boolean equipped) {
+    private void slot(GuiGraphicsExtractor graphics, ItemStack stack, int x, int y, boolean equipped) {
         int size = cell - 2;
         int border = equipped ? UiKit.mix(UiKit.WELL_EDGE, UiKit.ACCENT, .28f) : UiKit.WELL_EDGE;
         UiKit.framed(graphics, x, y, x + size, y + size, 4, border, UiKit.WELL, UiKit.PANEL_SHADE);
@@ -240,8 +255,8 @@ final class CaptureKitScreen extends DuelPanel {
         int centerY = y + size / 2;
         graphics.pose().pushMatrix();
         UiKit.scaleAround(graphics, centerX, centerY, Math.min(1f, (size - 2) / 16f));
-        graphics.renderItem(stack, centerX - 8, centerY - 8);
-        graphics.renderItemDecorations(font, stack, centerX - 8, centerY - 8);
+        graphics.item(stack, centerX - 8, centerY - 8);
+        graphics.itemDecorations(font, stack, centerX - 8, centerY - 8);
         graphics.pose().popMatrix();
     }
 }

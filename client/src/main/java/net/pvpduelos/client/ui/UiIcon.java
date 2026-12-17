@@ -1,7 +1,7 @@
 package net.pvpduelos.client.ui;
 
 import java.util.Map;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.pvpduelos.client.ClientSettings;
@@ -13,9 +13,10 @@ import net.pvpduelos.client.ClientSettings;
 public final class UiIcon {
     private static final Map<String, ItemStack> ITEMS = Map.ofEntries(
             Map.entry("play", new ItemStack(Items.DIAMOND_SWORD)),
-            Map.entry("kit", new ItemStack(Items.CHEST)),
-            Map.entry("party", new ItemStack(Items.WHITE_BANNER)),
-            Map.entry("podium", new ItemStack(Items.GOLD_BLOCK)),
+            Map.entry("kit", new ItemStack(Items.ENDER_CHEST)),
+            Map.entry("settings", new ItemStack(Items.COMPARATOR)),
+            Map.entry("party", new ItemStack(Items.BANNER.white())),
+            Map.entry("podium", new ItemStack(Items.NETHER_STAR)),
             Map.entry("ranked", new ItemStack(Items.GOLDEN_SWORD)),
             Map.entry("unranked", new ItemStack(Items.IRON_SWORD)),
             Map.entry("ranks", new ItemStack(Items.NETHER_STAR)),
@@ -32,7 +33,7 @@ public final class UiIcon {
      * Dibuja el icono {@code name} centrado en el cuadro (x, y, size). Los ítems no admiten transparencia: con
      * {@code alpha} por debajo de 0,5 (fundidos) no se dibuja.
      */
-    public static void draw(GuiGraphics g, String name, float x, float y, float size, float alpha) {
+    public static void draw(GuiGraphicsExtractor g, String name, float x, float y, float size, float alpha) {
         ItemStack item = name == null ? null : ITEMS.get(name);
         if (item == null || size < 4 || alpha < .5f) return;
         if (size >= 22 && ClientSettings.quality() != ClientSettings.Quality.LOW) {
@@ -42,17 +43,17 @@ public final class UiIcon {
         drawItem(g, item, x, y, size);
     }
 
-    public static void draw(GuiGraphics g, String name, float x, float y, float size) {
+    public static void draw(GuiGraphicsExtractor g, String name, float x, float y, float size) {
         draw(g, name, x, y, size, 1f);
     }
 
     /** Ítem centrado en el cuadro, a 1×, 2×, 3×… si cabe al menos a 16 px; si no, reducido a lo que quepa. */
-    private static void drawItem(GuiGraphics g, ItemStack item, float x, float y, float size) {
+    static void drawItem(GuiGraphicsExtractor g, ItemStack item, float x, float y, float size) {
         float scale = size >= 16f ? (float) Math.floor(size / 16f) : size / 16f;
         g.pose().pushMatrix();
         g.pose().translate(Math.round(x + size / 2f), Math.round(y + size / 2f));
         g.pose().scale(scale, scale);
-        g.renderItem(item, -8, -8);
+        g.item(item, -8, -8);
         g.pose().popMatrix();
     }
 }

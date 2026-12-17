@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f6f6fb">
+  <title>Aula 11 · Simulacro Saber 11</title>
+  <link rel="stylesheet" href="estilos.css">
+  <script defer src="preguntas.js"></script>
+  <script defer src="quiz.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><span>Aula<span class="brand-number">11</span></span></div>
+      <div class="header-actions">
+        <div class="timer" aria-label="Tiempo transcurrido"><span class="clock" aria-hidden="true"></span><span id="timer">00:00</span></div>
+        <button type="button" class="button button-primary" id="finish">Finalizar <span aria-hidden="true">↗</span></button>
+      </div>
+    </div>
+  </header>
+  <main class="shell">
+    <section class="hero" aria-labelledby="title">
+      <div class="hero-content">
+        <div class="hero-label"><span aria-hidden="true"></span> Práctica de examen</div>
+        <h1 id="title">Simulacro Saber 11<span>.</span></h1>
+        <p>100 preguntas originales <span aria-hidden="true">·</span> Nivel intermedio</p>
+      </div>
+      <div class="hero-art" aria-hidden="true">
+        <div class="orbit orbit-outer"></div><div class="orbit orbit-inner"></div>
+        <span class="art-dot"></span><span class="art-spark">✦</span><span class="art-spark small">✦</span>
+        <div class="art-page"><i></i><i></i><i></i><i></i></div>
+        <div class="art-check">✓</div>
+      </div>
+    </section>
+    <div id="exam">
+      <nav class="area-nav" aria-label="Áreas del simulacro" id="areas"></nav>
+      <div class="layout">
+        <section class="card question" id="question" aria-labelledby="prompt"></section>
+        <aside class="card sidebar" aria-label="Progreso y navegación">
+          <div class="sidebar-title"><h2>Tu progreso</h2><span id="percent">0%</span></div>
+          <progress id="progress" max="100" value="0" aria-label="Preguntas respondidas"></progress>
+          <p class="progress-caption" id="count" aria-live="polite"></p>
+          <div class="sidebar-divider"></div>
+          <div class="sidebar-title"><h2>Preguntas</h2><span class="range" id="range"></span></div>
+          <div class="palette" id="palette"></div>
+          <div class="legend">
+            <span><i class="legend-current"></i> Actual</span>
+            <span><i class="legend-done"></i> Respondida</span>
+            <span><i class="legend-flag"></i> Marcada</span>
+          </div>
+          <p class="save-status" id="save-status"><span aria-hidden="true">✓</span> Guardado automático activo</p>
+        </aside>
+      </div>
+    </div>
+    <section id="results" class="card results" hidden aria-labelledby="result-title"></section>
+    <footer>Práctica independiente para Saber 11 <span aria-hidden="true">·</span> Preguntas y puntaje propios</footer>
+  </main>
+  <dialog id="confirm-dialog" aria-labelledby="dialog-title">
+    <form method="dialog">
+      <h2 id="dialog-title"></h2>
+      <p id="dialog-copy"></p>
+      <div class="dialog-actions">
+        <button type="submit" class="button button-neutral" value="cancel" autofocus>Cancelar</button>
+        <button type="submit" class="button button-primary" value="confirm" id="dialog-confirm"></button>
+      </div>
+    </form>
+  </dialog>
+  <noscript><p class="shell">Activa JavaScript para usar el simulacro.</p></noscript>
+</body>
+</html>

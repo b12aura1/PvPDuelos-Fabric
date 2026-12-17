@@ -1,6 +1,7 @@
 package net.pvpduelos.client.menu;
 
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.world.item.Items;
 import net.pvpduelos.client.hud.CombatPresentation;
 import net.pvpduelos.client.ui.UiKit;
 
@@ -20,9 +21,10 @@ final class ActiveDuelControls extends DuelPanel {
     protected void init() {
         layout(330, 111);
         int half = (panelWidth - 30) / 2;
-        action("Volver al combate", this::onClose, left + 12, top + 80, half);
-        action(confirmation ? "Confirmar salida" : "Rendirme", this::surrender,
-                left + 18 + half, top + 80, half);
+        addRenderableWidget(new Card("Volver al combate", null, Items.DIAMOND_SWORD, UiKit.ACCENT,
+                this::onClose, left + 12, top + 78, half, 23).hero());
+        addRenderableWidget(new Card(confirmation ? "Confirmar salida" : "Rendirme", null, Items.BANNER.white(),
+                0xFFF08D8D, this::surrender, left + 18 + half, top + 78, half, 23));
     }
 
     private void surrender() {
@@ -32,15 +34,20 @@ final class ActiveDuelControls extends DuelPanel {
         } else if (confirmation) {
             send("rendir " + duel.id());
         } else {
-            minecraft.setScreen(new ActiveDuelControls(current, true));
+            minecraft.gui.setScreen(new ActiveDuelControls(current, true));
         }
     }
 
     @Override
-    void renderContent(GuiGraphics graphics, int mouseX, int mouseY, float delta) {
+    void renderContent(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float delta) {
         var current = Session.COMBAT.currentDuel();
-        String status = current != null && duel.id().equals(current.id())
-                ? "Tiempo restante: " + current.remaining() + " s" : "Estado pendiente de Paper";
-        graphics.drawCenteredString(font, UiKit.text(status), left + panelWidth / 2, top + 49, UiKit.TEXT_MUTED);
+        boolean known = current != null && duel.id().equals(current.id());
+        String status = known ? "Tiempo restante · " + current.remaining() + " s" : "Estado pendiente de Paper";
+        int tone = confirmation || known && current.remaining() <= 15 ? 0xFFF08D8D : UiKit.ACCENT_LIGHT;
+        int x = left + 12;
+        int right = left + panelWidth - 12;
+        UiKit.framed(graphics, x, top + 42, right, top + 68, 6,
+                UiKit.mix(UiKit.OUTLINE, tone, .38f), UiKit.mix(UiKit.WELL, tone, .10f), UiKit.PANEL_SHADE);
+        UiKit.fittedText(graphics, font, status, (x + right) / 2, top + 51, right - x - 12, tone, true);
     }
 }

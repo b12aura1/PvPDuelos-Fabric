@@ -2,7 +2,18 @@
   "required": true,
   "minVersion": "0.8",
   "package": "net.pvpduelos.client.mixin",
-  "compatibilityLevel": "JAVA_21",
-  "client": ["PlayerModelMixin", "AvatarRankMixin", "MenuBlurMixin"],
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "PlayerModelMixin",
+    "MenuBlurMixin",
+    "DialogBodyMixin",
+    "PracticeTitleMixin",
+    "PracticeDialogPacketMixin",
+    "PracticeContainerMixin",
+    "PracticeChestMixin",
+    "PracticeBackgroundMixin",
+    "DialogScreenAccessor",
+    "MenuSwordMixin"
+  ],
   "injectors": {"defaultRequire": 1}
 }
